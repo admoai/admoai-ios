@@ -62,6 +62,14 @@ import Foundation
         /// After teardown the live web view may stay mounted in the app's hierarchy: it shows an empty
         /// document and cancels every navigation, but for the one blank load the SDK itself starts.
         private var blankLoadPending = false
+        /// Whether any form page has committed in this view. A second load of the launch address
+        /// would then be a same-document navigation on recent WebKit (the page dropped its fragment
+        /// with `history.replaceState`), which loads nothing; so it goes through a blank document.
+        private var everCommitted = false
+        /// The load waiting for the blank document in between to commit.
+        private var loadAfterBlank: URL?
+        /// The one blank navigation the surface lets through before that load.
+        private var blankStepPending = false
 
         convenience init(launchURL: URL, logger: Logger) {
             self.init(launchURL: launchURL, logger: logger, allowedSchemeForTesting: nil, schemeHandlerForTesting: nil)
@@ -112,6 +120,20 @@ import Foundation
 
         func load(_ url: URL) {
             guard !isTornDown else { return }
+            hasCommitted = false
+            guard everCommitted else {
+                startLoad(url)
+                return
+            }
+            // A page already ran here: leave it for a blank document first, so the launch address
+            // builds a new page instead of navigating within the old one.
+            loadAfterBlank = url
+            blankStepPending = true
+            expectedLoad = nil
+            webView.loadHTMLString("", baseURL: nil)
+        }
+
+        private func startLoad(_ url: URL) {
             expectLoad(of: url)
             hasCommitted = false
             webView.load(URLRequest(url: url))
@@ -138,6 +160,8 @@ import Foundation
         func teardown() {
             guard !isTornDown else { return }
             isTornDown = true
+            loadAfterBlank = nil
+            blankStepPending = false
             onMessage = nil
             onLoadFailed = nil
             onCommit = nil
@@ -198,6 +222,10 @@ import Foundation
                 let allowed = blankLoadPending && inMainFrame && url?.absoluteString == "about:blank"
                 blankLoadPending = false
                 return allowed
+            }
+            if blankStepPending, inMainFrame, url?.absoluteString == "about:blank" {
+                blankStepPending = false
+                return true
             }
             let allowed = Self.allowsNavigation(
                 to: url,
@@ -322,6 +350,14 @@ import Foundation
         func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) {
             // The blank document a torn-down surface loads is not the form's page.
             guard !isTornDown else { return }
+            if let next = loadAfterBlank, webView.url?.absoluteString == "about:blank" {
+                // The blank document between two form pages: not a form page, so no commit is
+                // reported; the reload proper starts now.
+                loadAfterBlank = nil
+                startLoad(next)
+                return
+            }
+            everCommitted = true
             hasCommitted = true
             onCommit?()
         }

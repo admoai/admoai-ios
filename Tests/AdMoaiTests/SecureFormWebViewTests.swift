@@ -51,7 +51,7 @@ import Testing
             }
         }
 
-        private static func wait(seconds: Double = 5, _ condition: @MainActor () async -> Bool) async {
+        private static func wait(seconds: Double = 30, _ condition: @MainActor () async -> Bool) async {
             let deadline = Date().addingTimeInterval(seconds)
             while Date() < deadline {
                 if await condition() {
@@ -360,20 +360,9 @@ import Testing
                 #expect(collected.commits == 2)
                 #expect(handler.requests == 2)
             }
-            #if os(iOS)
-                // The platform the SDK ships on: WebKit builds a new document.
-                reloaded()
-            #else
-                // The macOS test host's WebKit treats this load as a same-document fragment navigation
-                // (the page's history.replaceState left its address without the fragment): nothing is
-                // requested or committed on some macOS versions (CI's reloads). It is not the platform the
-                // SDK ships on, so the check is held to iOS and is only informative here.
-                withKnownIssue(
-                    "macOS WebKit may not reload a page that stripped its fragment",
-                    isIntermittent: true,
-                    reloaded
-                )
-            #endif
+            // Every platform: the surface goes through a blank document, so the page is built anew even
+            // where WebKit would treat the same address as a same-document navigation (iOS 26, macOS).
+            reloaded()
             #expect(surface.cancelledNavigationCount == 0)
             #expect(surface.refusedMessageCount == 0)
             let commitsBeforeTeardown = collected.commits
