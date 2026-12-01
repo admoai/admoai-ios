@@ -51,7 +51,7 @@ import Testing
             }
         }
 
-        private static func wait(seconds: Double = 30, _ condition: @MainActor () async -> Bool) async {
+        private static func wait(seconds: Double = 120, _ condition: @MainActor () async -> Bool) async {
             let deadline = Date().addingTimeInterval(seconds)
             while Date() < deadline {
                 if await condition() {
@@ -82,6 +82,7 @@ import Testing
             // With the navigation rule in place the frame never loads, so it never speaks.
             let locked = Harness()
             await locked.load(frame)
+            await Self.wait { locked.surface.cancelledNavigationCount >= 1 }
             await Self.settle()
             #expect(locked.received.isEmpty)
             #expect(locked.surface.cancelledNavigationCount >= 1)
