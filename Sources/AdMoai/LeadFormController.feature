@@ -286,3 +286,8 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
   Scenario: The app can dispose every live form
     When the app disposes every lead form
     Then each delegate hears disposed, pending lookups are dropped, and forms created afterwards work
+
+  Scenario: A tap on a failed form past its deadline expires it
+    Given the form failed with a retryable error and its deadline has passed
+    When the viewer taps
+    Then the state is expired, nothing carries the token to the page, and the surface is torn down

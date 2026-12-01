@@ -332,11 +332,12 @@ public final class LeadFormController {
     }
 
     private func performRetry() {
+        // Every retry path, a tap's included, hands the page the token again: never past the deadline.
+        guard !expireIfPastDeadline() else { return }
         if retryIsReload {
             // No page was listening: load it again; its bridge_ready starts the exchange. Everything
             // tied to the old page goes, so the new one establishes its own readiness.
             retryIsReload = false
-            guard !expireIfPastDeadline() else { return }
             resetPageScopedState()
             set(.preparing)
             loadPage()

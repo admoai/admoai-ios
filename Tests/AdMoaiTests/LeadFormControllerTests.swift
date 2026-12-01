@@ -1391,6 +1391,20 @@ extension LeadFormControllerTests {
     }
 
     // Scenario 50
+    // Scenario 59
+    @Test func aTapOnAFailedFormPastItsDeadlineExpiresIt() {
+        let h = Harness(expiresIn: 60)
+        h.controller.prepare()
+        h.bridgeReady()
+        h.runtime("prepare_failed", Self.failedPrepare)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.clock.date = h.clock.date.addingTimeInterval(61)
+        h.controller.open()
+        #expect(h.controller.state == .expired)
+        #expect(h.sentTypes == ["initialize"], "no retry_prepare carries the token past the deadline")
+        #expect(h.transport.teardowns == 1)
+    }
+
     @Test func aTapOnAFormWhoseBackgroundLoadFailedRetriesAndOpensIt() {
         let h = Harness()
         h.controller.prepare()

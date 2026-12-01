@@ -245,12 +245,12 @@ public struct LeadGenerationExperience: Equatable {
 // MARK: - Monotonic time
 
 /// A reading of the device's monotonic clock: it never goes back and is not moved by the user
-/// changing the date, and keeps counting while the device sleeps (`CLOCK_MONOTONIC` on Apple
-/// platforms, `CLOCK_BOOTTIME` on Linux).
+/// changing the date or by time adjustments, and keeps counting while the device sleeps
+/// (`CLOCK_MONOTONIC_RAW` on Apple platforms, `CLOCK_BOOTTIME` on Linux).
 enum MonotonicClock {
     static func nowNs() -> UInt64 {
         #if canImport(Darwin)
-            return clock_gettime_nsec_np(CLOCK_MONOTONIC)
+            return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
         #else
             var spec = timespec()
             clock_gettime(CLOCK_BOOTTIME, &spec)
