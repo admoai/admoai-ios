@@ -433,7 +433,8 @@ struct DocumentedAPITests {
         @Test
         @MainActor
         func testLeadGenerationQuickStartSurfaceExists() {
-            let host = LeadFormHost(presenter: UIViewController(), container: UIView())
+            let host = LeadFormHost(presenter: UIViewController(), container: UIView(), viewerConsented: true)
+            host.creativeDidAppear() // no creative yet: fires nothing
             host.creativeTapped() // no creative yet: returns at once
             host.userSignedIn(
                 id: "user_456",
@@ -498,19 +499,25 @@ final class ConsentAwareValues: LeadFormValueProvider {
     // Scenario: README "Lead Generation forms" / "Quick start": the listing as in the README, without
     // its three import lines (this file already imports AdMoai, SafariServices and UIKit).
     /// The viewer's profile, held in memory. The SDK reads `availableKeys` on every ad request.
+    /// Without the viewer's consent it lists no key and gives no value.
     final class ProfileValues: LeadFormValueProvider {
         private let profile: [StandardAttributeKey: String] = [
             .fullName: "Alex Rider",
             .email: "alex@example.com",
         ]
+        private let viewerConsented: Bool
+
+        init(viewerConsented: Bool) {
+            self.viewerConsented = viewerConsented
+        }
 
         var availableKeys: Set<StandardAttributeKey> {
-            Set(profile.keys)
+            viewerConsented ? Set(profile.keys) : []
         }
 
         /// Called off the main thread, after a tap: do not touch UIKit here.
         func value(for key: StandardAttributeKey) async -> String? {
-            profile[key]
+            viewerConsented ? profile[key] : nil
         }
     }
 
@@ -524,10 +531,10 @@ final class ConsentAwareValues: LeadFormValueProvider {
         private var inlineForm: UIView?
         private var presentedForm: UIViewController?
 
-        init(presenter: UIViewController, container: UIView) {
+        init(presenter: UIViewController, container: UIView, viewerConsented: Bool) {
             var sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
             sdk.setUserConfig(id: "user_123")
-            sdk.enableInteractiveExperiences(valueProvider: ProfileValues())
+            sdk.enableInteractiveExperiences(valueProvider: ProfileValues(viewerConsented: viewerConsented))
             self.sdk = sdk
             self.presenter = presenter
             self.container = container
@@ -541,9 +548,13 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 .build()
             let response = try await sdk.requestAds(request)
             guard let creative = response.body.data?.first?.creatives?.first else { return }
+            controller?.dispose() // a new ad replaces the previous one and its form
+            controller = nil
+            self.creative = nil
 
             switch creative.interactiveExperience {
             case nil:
+                self.creative = creative
                 render(creative) // an ordinary creative
             case .unsupported?:
                 return // do not show it: a tap would open nothing
@@ -556,9 +567,14 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 self.controller = controller
                 self.creative = creative
                 render(creative)
-                sdk.fireImpression(tracking: creative.tracking)
                 controller.prepare() // optional: warms the form while the creative is on screen
             }
+        }
+
+        /// Call it when the creative is actually on screen, as for any creative.
+        func creativeDidAppear() {
+            guard let creative else { return }
+            sdk.fireImpression(tracking: creative.tracking)
         }
 
         // MARK: The tap

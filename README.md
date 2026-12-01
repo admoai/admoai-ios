@@ -1863,19 +1863,25 @@ import SafariServices
 import UIKit
 
 /// The viewer's profile, held in memory. The SDK reads `availableKeys` on every ad request.
+/// Without the viewer's consent it lists no key and gives no value.
 final class ProfileValues: LeadFormValueProvider {
     private let profile: [StandardAttributeKey: String] = [
         .fullName: "Alex Rider",
         .email: "alex@example.com",
     ]
+    private let viewerConsented: Bool
+
+    init(viewerConsented: Bool) {
+        self.viewerConsented = viewerConsented
+    }
 
     var availableKeys: Set<StandardAttributeKey> {
-        Set(profile.keys)
+        viewerConsented ? Set(profile.keys) : []
     }
 
     /// Called off the main thread, after a tap: do not touch UIKit here.
     func value(for key: StandardAttributeKey) async -> String? {
-        profile[key]
+        viewerConsented ? profile[key] : nil
     }
 }
 
@@ -1889,10 +1895,10 @@ final class LeadFormHost: LeadFormControllerDelegate {
     private var inlineForm: UIView?
     private var presentedForm: UIViewController?
 
-    init(presenter: UIViewController, container: UIView) {
+    init(presenter: UIViewController, container: UIView, viewerConsented: Bool) {
         var sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
         sdk.setUserConfig(id: "user_123")
-        sdk.enableInteractiveExperiences(valueProvider: ProfileValues())
+        sdk.enableInteractiveExperiences(valueProvider: ProfileValues(viewerConsented: viewerConsented))
         self.sdk = sdk
         self.presenter = presenter
         self.container = container
@@ -1906,9 +1912,13 @@ final class LeadFormHost: LeadFormControllerDelegate {
             .build()
         let response = try await sdk.requestAds(request)
         guard let creative = response.body.data?.first?.creatives?.first else { return }
+        controller?.dispose()                        // a new ad replaces the previous one and its form
+        controller = nil
+        self.creative = nil
 
         switch creative.interactiveExperience {
         case nil:
+            self.creative = creative
             render(creative)                         // an ordinary creative
         case .unsupported?:
             return                                   // do not show it: a tap would open nothing
@@ -1921,9 +1931,14 @@ final class LeadFormHost: LeadFormControllerDelegate {
             self.controller = controller
             self.creative = creative
             render(creative)
-            sdk.fireImpression(tracking: creative.tracking)
             controller.prepare()                     // optional: warms the form while the creative is on screen
         }
+    }
+
+    /// Call it when the creative is actually on screen, as for any creative.
+    func creativeDidAppear() {
+        guard let creative else { return }
+        sdk.fireImpression(tracking: creative.tracking)
     }
 
     // MARK: The tap
@@ -2068,7 +2083,7 @@ For every creative, switch on `creative.interactiveExperience`:
 |---|---|
 | `nil` | an ordinary creative: render it as today |
 | `.unsupported` | do not show this creative: a tap would have nothing to open |
-| `.leadGeneration(experience)` | render the creative as today, fire the impression, create a controller |
+| `.leadGeneration(experience)` | render the creative as today, create a controller, and fire the impression when the creative is on screen (`creativeDidAppear`) |
 
 The descriptor `experience` carries `formId`, `preparedVersionId`, `formInstanceId`, `expiresAt` and
 `prefillAttributeKeys`. Pass it to `makeLeadFormController(for:presentation:)`, with `.inline` or
@@ -2213,7 +2228,7 @@ or `.websiteCta`.
 
 | Beacon | Who fires it | When | SDK call | How double counting is prevented |
 |---|---|---|---|---|
-| impression | your app | on render | `fireImpression(tracking:)` | once per render |
+| impression | your app | when the creative is on screen | `fireImpression(tracking:)` | once per time the creative is shown, as for any creative |
 | click | your app | on tap, after `open()` passes the state check | `fireClick(tracking:)` | your app fires it once; the SDK fires no second click |
 | form open | the SDK | when the page reports it | automatic | the activation's URL, once per controller, 3 attempts (at once, +1 s, +2 s) |
 | form start | the SDK | when the page reports it | automatic | same |
