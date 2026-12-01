@@ -441,7 +441,9 @@ extension MockNetworkTests {
             """.utf8)
         }
 
-        private func fetch(headers: [String: String], expiresAt: Date) async throws -> (LeadGenerationExperience, ClosedRange<UInt64>) {
+        private func fetch(headers: [String: String],
+                           expiresAt: Date) async throws -> (LeadGenerationExperience, ClosedRange<UInt64>)
+        {
             var all = ["Content-Type": "application/json"]
             all.merge(headers) { $1 }
             MockURLProtocol.reset(stub: .init(statusCode: 200, body: envelope(expiresAt: expiresAt), headers: all))
@@ -450,7 +452,8 @@ extension MockNetworkTests {
             let before = MonotonicClock.nowNs()
             let response = try await sdk.requestAds(request)
             let after = MonotonicClock.nowNs()
-            guard case let .leadGeneration(experience)? = response.body.data?.first?.creatives?.first?.interactiveExperience
+            guard case let .leadGeneration(experience)? = response.body.data?.first?.creatives?.first?
+                .interactiveExperience
             else { throw URLError(.cannotParseResponse) }
             return (experience, before ... after)
         }

@@ -411,7 +411,13 @@ struct LeadFormBridgeTests {
               case let .object(outcome)? = contract["outcome"] else { throw FixtureError.shape }
         func strings(_ value: JSONValue?) -> [String] {
             guard case let .array(list)? = value else { return [] }
-            return list.compactMap { if case let .string(text) = $0 { text } else { nil } }
+            return list.compactMap {
+                if case let .string(text) = $0 {
+                    text
+                } else {
+                    nil
+                }
+            }
         }
         func string(_ value: JSONValue?) -> String? {
             if case let .string(text)? = value {

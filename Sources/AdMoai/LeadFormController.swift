@@ -249,8 +249,7 @@ public final class LeadFormController {
     /// prepared without having been opened, this one stays `idle` and starts when one of them is
     /// opened, disposed or fails.
     public func prepare() {
-        guard !isDisposed, state == .idle else { return }
-        guard !expireIfPastDeadline() else { return }
+        guard !isDisposed, state == .idle, !expireIfPastDeadline() else { return }
         if optIn.hiddenFormGate.acquire(self) {
             startPreparing()
         }
