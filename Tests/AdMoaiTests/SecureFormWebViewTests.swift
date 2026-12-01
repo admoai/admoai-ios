@@ -366,9 +366,13 @@ import Testing
             #else
                 // The macOS test host's WebKit treats this load as a same-document fragment navigation
                 // (the page's history.replaceState left its address without the fragment): nothing is
-                // requested or committed. It is not the platform the SDK ships on, so the difference is
-                // recorded, and the day macOS reloads too this turns into a failure to delete.
-                withKnownIssue("macOS WebKit does not reload a page that stripped its fragment", reloaded)
+                // requested or committed on some macOS versions (CI's reloads). It is not the platform the
+                // SDK ships on, so the check is held to iOS and is only informative here.
+                withKnownIssue(
+                    "macOS WebKit may not reload a page that stripped its fragment",
+                    isIntermittent: true,
+                    reloaded
+                )
             #endif
             #expect(surface.cancelledNavigationCount == 0)
             #expect(surface.refusedMessageCount == 0)
@@ -411,6 +415,7 @@ import Testing
         }
 
         // Scenario 14
+        @available(iOS 15.0, macOS 12.0, *)
         @Test func aPageThatAsksForItsLocationIsRefusedWithoutAPrompt() async {
             let h = Harness()
             await h.load("")
