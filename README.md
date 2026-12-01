@@ -1908,6 +1908,8 @@ final class ProfileValues: LeadFormValueProvider {
 @MainActor
 final class AppAds {
     private(set) var sdk: AdMoai
+    /// Moves on every user change, so an ad requested for the previous user can be dropped.
+    private(set) var userGeneration = 0
 
     init(userId: String, viewerConsented: Bool) {
         sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
@@ -1918,11 +1920,13 @@ final class AppAds {
     func userSignedIn(id: String, values: LeadFormValueProvider) {
         sdk.setUserConfig(id: id)                    // a new id disposes every live form
         sdk.enableInteractiveExperiences(valueProvider: values)
+        userGeneration += 1
     }
 
     func userSignedOut() {
         sdk.clearUserConfig()
         sdk.disableInteractiveExperiences()
+        userGeneration += 1
     }
 }
 
@@ -1947,13 +1951,19 @@ final class LeadFormHost: LeadFormControllerDelegate {
     // MARK: Request and render
 
     func loadAd(fullScreen: Bool) async throws {
+        let generation = ads.userGeneration
         let request = ads.sdk.createRequestBuilder()
             .addPlacement(key: "home", format: .native)
             .build()
         let response = try await ads.sdk.requestAds(request)
+        // The user changed while the ad loaded: it was chosen for someone else, so drop it.
+        guard ads.userGeneration == generation else { return }
         guard let creative = response.body.data?.first?.creatives?.first else { return }
         controller?.dispose()                        // a new ad replaces the previous one and its form
         controller = nil
+        if self.creative != nil {
+            hideCreative()                           // a previous ordinary ad: no form disposal hides it
+        }
         self.creative = nil
 
         switch creative.interactiveExperience {
@@ -1986,8 +1996,9 @@ final class LeadFormHost: LeadFormControllerDelegate {
     func creativeTapped() {
         guard let creative else { return }
         guard let controller else {
-            ads.sdk.fireClick(tracking: creative.tracking)   // an ordinary creative
-            openDestination(creative)
+            if openDestination(creative) {           // an ordinary creative: click only when it opened
+                ads.sdk.fireClick(tracking: creative.tracking)
+            }
             return
         }
         guard inlineForm == nil, presentedForm == nil else { return }
@@ -2063,6 +2074,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
         let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
             self?.retryAlert = nil
+            self?.showLoading(true)                  // back to the loading UI, with its Close
             controller.retry()
         })
         alert.addAction(UIAlertAction(title: "Close", style: .cancel) { [weak self] _ in
@@ -2118,7 +2130,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
     private func render(_ creative: Creative) {}
     private func hideCreative() {}
     private func showLoading(_ on: Bool) {}
-    private func openDestination(_ creative: Creative) {}
+    private func openDestination(_ creative: Creative) -> Bool { false }   // true when it opened
 }
 ```
 
@@ -2252,8 +2264,10 @@ On a tap on a form creative, in this order:
    present `controller.formViewController` (the same instance every time).
 4. Lay your loading UI over the form's view, and keep it until the delegate reports `.visible`.
 
-A tap on an ordinary creative (no controller) fires the click and then opens its destination
-(`openDestination`). A Lead Generation creative has no destination.
+A tap on an ordinary creative (no controller) opens its destination (`openDestination`) and fires
+the click only when it opened, as for any creative. A Lead Generation creative has no destination.
+The listing also drops an ad that finishes loading after the user changed (`userGeneration`): it
+was chosen for the previous user.
 
 That is `creativeTapped` in the Quick start. A tap on a form in a retryable failure retries it.
 
