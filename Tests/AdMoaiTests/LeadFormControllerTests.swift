@@ -51,6 +51,55 @@ struct LeadFormControllerTests {
         func leadFormControllerDidRequestClose(_: LeadFormController) {
             closeRequests += 1
         }
+
+        func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: ExternalLinkPurpose) {}
+    }
+
+    /// A scheduler the test advances by hand.
+    @MainActor
+    private final class ManualScheduler: LeadFormScheduler {
+        final class Item: LeadFormCancellable {
+            let at: Int
+            let action: @MainActor () -> Void
+            var cancelled = false
+            var fired = false
+
+            init(at: Int, action: @escaping @MainActor () -> Void) {
+                self.at = at
+                self.action = action
+            }
+
+            func cancel() {
+                cancelled = true
+            }
+        }
+
+        private var elapsed = 0
+        private(set) var items: [Item] = []
+
+        func schedule(afterMs: Int, _ action: @escaping @MainActor () -> Void) -> LeadFormCancellable {
+            let item = Item(at: elapsed + afterMs, action: action)
+            items.append(item)
+            return item
+        }
+
+        /// The delays, in ms from now, of the clocks still running.
+        var running: [Int] {
+            items.filter { !$0.cancelled && !$0.fired }.map { $0.at - elapsed }
+        }
+
+        func advance(ms: Int) {
+            elapsed += ms
+            for item in items where !item.cancelled && !item.fired && item.at <= elapsed {
+                item.fired = true
+                item.action()
+            }
+        }
+    }
+
+    /// The device's monotonic clock, in nanoseconds, moved by hand.
+    private final class Monotonic {
+        var ns: UInt64 = 5_000_000_000_000
     }
 
     /// The `submittedAt` the tests' `submitted` messages carry (2026-11-12T15:04:05Z).
@@ -96,12 +145,6 @@ struct LeadFormControllerTests {
         }
     }
 
-    /// Implements only what K2 conformers did: the link method is the default no-op.
-    private final class StateOnlyDelegate: LeadFormControllerDelegate {
-        func leadFormController(_: LeadFormController, didChange _: LeadFormState) {}
-        func leadFormControllerDidRequestClose(_: LeadFormController) {}
-    }
-
     private static func waitUntil(_ condition: @MainActor () -> Bool) async {
         for _ in 0 ..< 400 where !condition() {
             try? await Task.sleep(nanoseconds: 5_000_000)
@@ -109,11 +152,11 @@ struct LeadFormControllerTests {
     }
 
     private final class LinkRecorder: LeadFormControllerDelegate {
-        var links: [(url: URL, purpose: LeadFormLinkPurpose)] = []
+        var links: [(url: URL, purpose: ExternalLinkPurpose)] = []
 
         func leadFormController(_: LeadFormController, didChange _: LeadFormState) {}
         func leadFormControllerDidRequestClose(_: LeadFormController) {}
-        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
+        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose) {
             links.append((url, purpose))
         }
     }
@@ -141,16 +184,20 @@ struct LeadFormControllerTests {
         let recorder = Recorder()
         let controller: LeadFormController
         let clock = Clock()
+        let scheduler = ManualScheduler()
+        let monotonic = Monotonic()
         let box: InteractiveExperienceBox
         let fired = Fired()
 
         init(
-            presentation: LeadFormPresentation = .fullScreen,
+            presentation: FormPresentation = .fullScreen,
             expiresIn: TimeInterval = 3600,
             box: InteractiveExperienceBox = InteractiveExperienceBox(),
             provider: LeadFormValueProvider? = nil,
             prefillTimeoutMs: Int = LeadFormBridge.Limits.prefillLookupTimeoutMs,
-            retryDelaysMs: [Int] = [5, 5]
+            retryDelaysMs: [Int] = [5, 5],
+            deadlineInMonotonicMs: Int? = nil,
+            experience override: LeadGenerationExperience? = nil
         ) {
             self.box = box
             if let provider {
@@ -158,14 +205,16 @@ struct LeadFormControllerTests {
             }
             let fired = fired
             let clock = clock
-            let experience = LeadGenerationExperience(
+            let monotonic = monotonic
+            let experience = override ?? LeadGenerationExperience(
                 formId: "form_1",
                 preparedVersionId: "form_version_01KG000000000000000000V002",
                 formInstanceId: LeadFormControllerTests.instanceId,
                 launchUrl: URL(string: "https://forms.example.invalid/launch?x=1")!,
                 expiresAt: clock.date.addingTimeInterval(expiresIn),
                 prefillAttributeKeys: [.email],
-                preparationToken: LeadFormControllerTests.secret
+                preparationToken: LeadFormControllerTests.secret,
+                deadlineMonotonicNs: deadlineInMonotonicMs.map { monotonic.ns + UInt64($0) * 1_000_000 }
             )
             controller = LeadFormController(
                 experience: experience,
@@ -173,6 +222,8 @@ struct LeadFormControllerTests {
                 transport: transport,
                 logger: Logger(subsystem: "test", category: "LeadFormControllerTests"),
                 now: { clock.date },
+                monotonicNowNs: { monotonic.ns },
+                scheduler: scheduler,
                 optIn: box,
                 prefillTimeoutMs: prefillTimeoutMs,
                 fireTracking: { url, done in
@@ -499,7 +550,7 @@ struct LeadFormControllerTests {
 
     // Scenario 16
     @Test func bothPresentationsReachTheForm() {
-        for (presentation, wire) in [(LeadFormPresentation.inline, "inline"), (.fullScreen, "full_screen")] {
+        for (presentation, wire) in [(FormPresentation.inline, "inline"), (.fullScreen, "full_screen")] {
             let h = Harness(presentation: presentation)
             h.controller.prepare()
             h.bridgeReady()
@@ -980,17 +1031,6 @@ struct LeadFormControllerTests {
             leadId: "lead_01KG000000000000000000W001",
             submittedAt: Self.submittedAt
         ))
-
-        // A delegate written before links existed still compiles and ignores them.
-        let old = Harness()
-        let stateOnly = StateOnlyDelegate()
-        old.controller.delegate = stateOnly
-        old.reachVisible()
-        old.runtime(
-            "request_external_url",
-            ["purpose": .string("privacy_policy"), "url": .string("https://example.invalid/privacy")]
-        )
-        #expect(old.controller.state == .visible)
     }
 
     // Scenario 40
@@ -1235,5 +1275,454 @@ struct LeadFormControllerTests {
         opened.controller.retry()
         #expect(opened.controller.state == .preparing)
         #expect(opened.sentTypes == ["initialize", "retry_prepare"])
+    }
+}
+
+// MARK: - Fix round (Scenarios 48 onwards)
+
+extension LeadFormControllerTests {
+    private static let failedPrepare = ["errorCode": JSONValue.string("temporary_failure"), "retryable": .bool(true)]
+    private static let leadId = "lead_01KG000000000000000000W001"
+
+    /// Activates with a website click event listed, then shows and submits the form.
+    private static func submitWithWebsiteEvent(_ h: Harness) {
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.runtime("activated", [
+            "formVersionId": .string("form_version_01KG000000000000000000V003"),
+            "requestedAttributeKeys": .array([.string("email")]),
+            "events": .array([.object([
+                "name": .string("website_cta_click"),
+                "url": .string("https://api.example.invalid/track?t=cta"),
+            ])]),
+        ])
+        h.runtime("prefill_applied")
+        h.controller.surfaceDidBecomeVisible()
+        h.runtime("submitting")
+        h.runtime("submitted", ["leadId": .string(leadId), "submittedAt": .string("2026-11-12T15:04:05Z")])
+    }
+
+    private static let websiteLink = [
+        "purpose": JSONValue.string("website_cta"), "url": .string("https://advertiser.example.invalid/"),
+    ]
+
+    // Scenario 48
+    @Test func aFormThePageRecoveredByItselfContinues() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.controller.state == .activating)
+        h.runtime("prepare_failed", Self.failedPrepare)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        // The viewer taps the page's own Try again: the page activates again on its own.
+        h.activated()
+        #expect(h.controller.state == .activating)
+        #expect(h.sentTypes.contains("prefill"))
+        h.runtime("prefill_applied")
+        #expect(h.controller.state == .readyToShow)
+        // The app's retry() has nothing left to do: it must not send a second activate.
+        h.controller.retry()
+        #expect(h.controller.state == .readyToShow)
+        #expect(h.sentTypes.filter { $0 == "activate" }.count == 1)
+
+        // The same when the page retries preparing: it says `prepared` and the tap activates it.
+        let g = Harness()
+        g.controller.open()
+        g.bridgeReady()
+        g.runtime("prepare_failed", Self.failedPrepare)
+        #expect(g.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        g.prepared()
+        #expect(g.controller.state == .activating)
+        #expect(g.sentTypes == ["initialize", "activate"])
+    }
+
+    // Scenario 49
+    @Test func aWebsiteLinkTheFormCouldNotHandOverIsNeitherOpenedNorCounted() async {
+        let h = Harness()
+        let links = LinkRecorder()
+        h.controller.delegate = links
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.runtime("activated", [
+            "formVersionId": .string("form_version_01KG000000000000000000V003"),
+            "requestedAttributeKeys": .array([.string("email")]),
+            "events": .array([.object([
+                "name": .string("website_cta_click"),
+                "url": .string("https://api.example.invalid/track?t=cta"),
+            ])]),
+        ])
+        h.runtime("prefill_applied")
+        h.controller.surfaceDidBecomeVisible()
+        #expect(h.controller.state == .visible)
+        // A re-opened form on its Confirmation, with no `submitted` in this instance's history: the
+        // bridge refuses the link, so none is handed over, and a click on it is not a click.
+        h.runtime("request_external_url", Self.websiteLink)
+        h.runtime("event", ["name": .string("website_cta_click")])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(links.links.isEmpty)
+        #expect(h.fired.urls.isEmpty)
+    }
+
+    // Scenario 49
+    @Test func aWebsiteClickCountsOnceTheLinkWasHandedToTheApp() async {
+        let h = Harness()
+        let links = LinkRecorder()
+        h.controller.delegate = links
+        Self.submitWithWebsiteEvent(h)
+        h.runtime("request_external_url", Self.websiteLink)
+        h.runtime("event", ["name": .string("website_cta_click")])
+        await Self.waitUntil { !h.fired.urls.isEmpty }
+        #expect(links.links.map(\.purpose) == [.websiteCta])
+        #expect(h.fired.urls.map(\.absoluteString) == ["https://api.example.invalid/track?t=cta"])
+    }
+
+    // Scenario 49
+    @Test func aWebsiteLinkWithNoDelegateToReceiveItIsNotCounted() async {
+        let h = Harness()
+        Self.submitWithWebsiteEvent(h)
+        h.controller.delegate = nil
+        h.runtime("request_external_url", Self.websiteLink)
+        h.runtime("event", ["name": .string("website_cta_click")])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(h.fired.urls.isEmpty)
+    }
+
+    // Scenario 50
+    @Test func aTapOnAFormWhoseBackgroundLoadFailedRetriesAndOpensIt() {
+        let h = Harness()
+        h.controller.prepare()
+        h.transport.onLoadFailed?(.transient)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.open()
+        #expect(h.transport.loads.count == 2, "the tap loads the page again at once")
+        #expect(h.controller.state == .preparing)
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.controller.state == .activating, "the tapped form activates, it does not wait for retry()")
+        #expect(h.sentTypes == ["initialize", "activate"])
+
+        // A page that answered but said prepare failed: the tap sends retry_prepare and opens it.
+        let g = Harness()
+        g.controller.prepare()
+        g.bridgeReady()
+        g.runtime("prepare_failed", Self.failedPrepare)
+        g.controller.open()
+        #expect(g.sentTypes == ["initialize", "retry_prepare"])
+        g.prepared()
+        #expect(g.controller.state == .activating)
+    }
+
+    // Scenario 51
+    @Test func aPageThatNeverSaysReadyFailsRetryablyAndRetryLoadsItAgain() {
+        let h = Harness()
+        h.controller.open()
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.bridgeReadyTimeoutMs])
+        h.scheduler.advance(ms: LeadFormBridge.Limits.bridgeReadyTimeoutMs - 1)
+        #expect(h.controller.state == .preparing)
+        h.scheduler.advance(ms: 1)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        #expect(h.scheduler.running.isEmpty)
+        h.controller.retry()
+        #expect(h.controller.state == .preparing)
+        #expect(h.transport.loads.count == 2, "the same transport loads the launch address again")
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.bridgeReadyTimeoutMs])
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.sentTypes == ["initialize", "activate"], "the tap survived the retry")
+    }
+
+    // Scenario 51
+    @Test func aPageThatNeverFinishesPreparingFailsRetryablyAndRetryLoadsItAgain() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.preparedTimeoutMs])
+        h.scheduler.advance(ms: LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.controller.state == .preparing, "a reload, not the reloaded failure")
+        #expect(h.transport.loads.count == 2)
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.sentTypes == ["initialize", "initialize", "activate"])
+        #expect(h.controller.state == .activating)
+    }
+
+    // Scenario 51
+    @Test func aPageThatNeverActivatesFailsRetryablyAndRetryLoadsItAgain() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.activatedTimeoutMs])
+        h.scheduler.advance(ms: LeadFormBridge.Limits.activatedTimeoutMs)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2)
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.sentTypes.filter { $0 == "activate" }.count == 2)
+        h.activated()
+        #expect(h.sentTypes.contains("prefill"))
+    }
+
+    // Scenario 51
+    @Test func aPageThatNeverAppliesThePrefillFailsRetryablyAndRetryActivatesAgain() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.activated()
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.prefillAppliedTimeoutMs])
+        h.scheduler.advance(ms: LeadFormBridge.Limits.prefillAppliedTimeoutMs)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2)
+        h.bridgeReady()
+        h.prepared()
+        h.activated()
+        #expect(h.sentTypes.filter { $0 == "prefill" }.count == 2, "the new page is prefilled too")
+        h.runtime("prefill_applied")
+        #expect(h.controller.state == .readyToShow)
+    }
+
+    // Scenario 51
+    @Test func aHandshakeClockStopsOnTheAnswerAndOnEveryEnd() {
+        let h = Harness()
+        h.reachVisible()
+        #expect(h.scheduler.running.isEmpty, "every answer arrived: nothing is waited for")
+        h.scheduler.advance(ms: 10 * LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(h.controller.state == .visible)
+
+        // prepare_failed ends the prepared clock and the activated one.
+        let g = Harness()
+        g.controller.open()
+        g.bridgeReady()
+        g.runtime("prepare_failed", ["errorCode": .string("revoked"), "retryable": .bool(false)])
+        #expect(g.scheduler.running.isEmpty)
+
+        // A failure and a disposal end the clock.
+        let f = Harness()
+        f.controller.open()
+        f.bridgeReady()
+        f.runtime("fatal_error", ["errorCode": .string("revoked")])
+        #expect(f.scheduler.running.isEmpty)
+        let d = Harness()
+        d.controller.open()
+        d.controller.dispose()
+        #expect(d.scheduler.running.isEmpty)
+        d.scheduler.advance(ms: 10 * LeadFormBridge.Limits.bridgeReadyTimeoutMs)
+        #expect(d.controller.state == .disposed)
+    }
+
+    private static func descriptorJSON(expiresAt: Date) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime]
+        return """
+        [{"placement": "p", "creatives": [{
+          "contents": [], "advertiser": {"id": "a"}, "tracking": {},
+          "metadata": {"adId": "ad", "creativeId": "c", "templateId": "t", "placementId": "p", "priority": "standard"},
+          "interactiveExperience": {
+            "type": "lead_generation", "formId": "form_1",
+            "preparedVersionId": "form_version_01KG000000000000000000V002",
+            "formInstanceId": "\(instanceId)",
+            "launchUrl": "https://forms.example.invalid/launch?x=1",
+            "preparationToken": "\(secret)", "expiresAt": "\(formatter.string(from: expiresAt))",
+            "prefillAttributeKeys": ["email"]
+          }}]}]
+        """
+    }
+
+    private static func decodeExperience(expiresAt: Date, anchor: ServerTimeAnchor) throws -> LeadGenerationExperience {
+        let decoder = JSONDecoder()
+        decoder.userInfo[ServerTimeAnchor.userInfoKey] = anchor
+        let response = try decoder.decode(DecisionResponse.self, from: Data(descriptorJSON(expiresAt: expiresAt).utf8))
+        guard case let .leadGeneration(experience)? = response.first?.creatives?.first?.interactiveExperience else {
+            throw DecodeFailure()
+        }
+        return experience
+    }
+
+    private struct DecodeFailure: Error {}
+
+    // Scenario 52
+    @Test func aDeviceClockSixteenMinutesAheadDoesNotExpireAGoodForm() throws {
+        let server = Date(timeIntervalSince1970: 1_800_000_000)
+        let anchor = ServerTimeAnchor(
+            serverDate: server, deviceDate: server.addingTimeInterval(960), monotonicNs: 5_000_000_000_000
+        )
+        let experience = try Self.decodeExperience(expiresAt: server.addingTimeInterval(600), anchor: anchor)
+        let h = Harness(experience: experience)
+        h.monotonic.ns = anchor.monotonicNs + 30 * 1_000_000_000
+        h.clock.date = server.addingTimeInterval(960) // the device says it is past expiresAt
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.controller.state == .activating)
+        #expect(h.controller.state != .expired)
+    }
+
+    // Scenario 52
+    @Test func aDeadlinePassedOnTheMonotonicClockExpiresTheFormWhateverTheDeviceClockSays() throws {
+        let server = Date(timeIntervalSince1970: 1_800_000_000)
+        let anchor = ServerTimeAnchor(
+            serverDate: server, deviceDate: server.addingTimeInterval(-960), monotonicNs: 5_000_000_000_000
+        )
+        let experience = try Self.decodeExperience(expiresAt: server.addingTimeInterval(600), anchor: anchor)
+        let h = Harness(experience: experience)
+        h.clock.date = server.addingTimeInterval(-960) // the device clock is far behind: expiresAt is hours away
+        h.monotonic.ns = anchor.monotonicNs + 599 * 1_000_000_000
+        h.controller.open()
+        h.bridgeReady()
+        #expect(h.controller.state == .preparing)
+        h.monotonic.ns = anchor.monotonicNs + 601 * 1_000_000_000
+        h.prepared()
+        #expect(h.controller.state == .expired, "the tap after the deadline never activates")
+        #expect(!h.sentTypes.contains("activate"))
+        #expect(h.transport.teardowns == 1)
+    }
+
+    // Scenario 52
+    @Test func aResponseWithoutADateHeaderIsJudgedByTheDeviceClockAtArrival() throws {
+        let device = Date(timeIntervalSince1970: 1_800_000_000)
+        let anchor = ServerTimeAnchor(serverDate: nil, deviceDate: device, monotonicNs: 5_000_000_000_000)
+        let experience = try Self.decodeExperience(expiresAt: device.addingTimeInterval(600), anchor: anchor)
+        #expect(experience.deadlineMonotonicNs == anchor.monotonicNs + 600 * 1_000_000_000)
+
+        // Already past at arrival: clamped, never wrapped around.
+        let past = try Self.decodeExperience(expiresAt: device.addingTimeInterval(-600), anchor: anchor)
+        #expect(past.deadlineMonotonicNs == anchor.monotonicNs - 600 * 1_000_000_000)
+        let early = ServerTimeAnchor(serverDate: nil, deviceDate: device, monotonicNs: 1_000_000_000)
+        let clamped = try Self.decodeExperience(expiresAt: device.addingTimeInterval(-600), anchor: early)
+        #expect(clamped.deadlineMonotonicNs == 0)
+
+        // Without any anchor the descriptor falls back to expiresAt against the clock.
+        let decoded = try JSONDecoder().decode(
+            DecisionResponse.self,
+            from: Data(Self.descriptorJSON(expiresAt: device).utf8)
+        )
+        guard case let .leadGeneration(bare)? = decoded.first?.creatives?.first?.interactiveExperience else {
+            throw DecodeFailure()
+        }
+        #expect(bare.deadlineMonotonicNs == nil)
+    }
+
+    // Scenario 53
+    @Test func aTapPastTheDeadlineExpiresTheFormAndTearsTheSurfaceDown() {
+        let h = Harness(deadlineInMonotonicMs: 1000)
+        h.monotonic.ns += 2_000_000_000
+        h.controller.open()
+        #expect(h.controller.state == .expired)
+        #expect(h.transport.loads.isEmpty)
+        #expect(h.transport.teardowns == 1)
+
+        let g = Harness(deadlineInMonotonicMs: 1000)
+        g.controller.open()
+        g.bridgeReady()
+        g.monotonic.ns += 2_000_000_000
+        g.controller.open()
+        #expect(g.controller.state == .expired)
+        #expect(g.transport.teardowns == 1, "the page holds the token: it goes")
+        #expect(!g.sentTypes.contains("activate"))
+    }
+
+    // Scenario 54
+    @Test func aBridgeReadyTheContractRefusesFailsTheForm() {
+        let h = Harness()
+        h.controller.open()
+        h.runtime("bridge_ready", ["runtimeVersion": .string("1.0.0")]) // no bridgeVersion
+        #expect(h.controller.state == .failed(errorCode: "bridge_error", retryable: false))
+        #expect(h.transport.sentTexts.isEmpty, "the token never left")
+        #expect(h.scheduler.running.isEmpty)
+
+        let g = Harness()
+        g.controller.open()
+        g.runtime("bridge_ready", [
+            "runtimeVersion": .string("1.0.0"), "bridgeVersion": .string("1"), "extra": .string("x"),
+        ])
+        #expect(g.controller.state == .failed(errorCode: "bridge_error", retryable: false))
+
+        // A message that is not a bridge_ready does not end the form, and neither does a bad
+        // bridge_ready once the page was ready.
+        let k = Harness()
+        k.controller.open()
+        k.runtime("prepared", ["preparedVersionId": .string("not an id")])
+        #expect(k.controller.state == .preparing)
+        k.bridgeReady()
+        k.runtime("bridge_ready", ["runtimeVersion": .string("1.0.0")])
+        #expect(k.controller.state == .preparing)
+    }
+
+    // Scenario 55
+    @Test func aPageThatLeavesTheFormAfterItLoadedEndsTheForm() {
+        let h = Harness()
+        h.reachVisible()
+        h.transport.onLoadFailed?(.navigatedAway)
+        #expect(h.controller.state == .failed(errorCode: "navigation_blocked", retryable: false))
+        #expect(h.transport.teardowns == 1)
+
+        let g = Harness()
+        g.controller.open()
+        g.bridgeReady()
+        g.transport.onLoadFailed?(.navigatedAway)
+        #expect(g.controller.state == .failed(errorCode: "navigation_blocked", retryable: false))
+        #expect(g.transport.teardowns == 1)
+    }
+
+    // Scenario 56
+    @Test func aLostRendererWhileActivatingKeepsTheTapAndAnActivatedOneIsFinal() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.controller.state == .activating)
+        h.transport.onLoadFailed?(.rendererLost)
+        #expect(h.controller.state == .failed(errorCode: "renderer_gone", retryable: true))
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2)
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.sentTypes.filter { $0 == "activate" }.count == 2)
+        #expect(h.controller.state == .activating)
+        h.activated()
+        h.transport.onLoadFailed?(.rendererLost)
+        #expect(h.controller.state == .failed(errorCode: "renderer_gone", retryable: false))
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2)
+    }
+
+    // Scenario 57
+    @Test func theControllerNamesItsFormInstance() {
+        let h = Harness()
+        #expect(h.controller.formInstanceId == Self.instanceId)
+    }
+
+    // Scenario 58
+    @Test func disposingEveryLeadFormEndsTheLiveOnesAndDropsAPendingLookup() async {
+        let provider = FakeProvider([.email: "a@b.co"], delaysMs: [.email: 80])
+        let sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.example.invalid"))
+        sdk.enableInteractiveExperiences(valueProvider: provider)
+        let box = sdk.interactiveExperienceBox
+        let h = Harness(box: box)
+        let other = Harness(box: box)
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.activated()
+        other.controller.prepare()
+        sdk.disposeAllLeadForms()
+        await Self.waitUntil { h.controller.state == .disposed && other.controller.state == .disposed }
+        #expect(h.controller.state == .disposed)
+        #expect(other.controller.state == .disposed)
+        #expect(h.recorder.states.last == .disposed)
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        #expect(h.prefillValues == nil, "the lookup for the disposed form is dropped")
+        // The app stays opted in: a form created afterwards works.
+        let next = Harness(box: box)
+        next.controller.prepare()
+        #expect(next.controller.state == .preparing)
     }
 }

@@ -232,3 +232,57 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
     When the app retries the third form
     Then it waits, still failed, until a slot frees and then retries the way its failure requires
     And a form the viewer opened retries at once, without a slot
+
+  Scenario: A form the page recovered by itself continues
+    Given the form failed retryably and the page then ran its own Try again
+    When the page says prepared, or activated, on its own
+    Then the form carries on from there and the app's retry has nothing left to do
+
+  Scenario: A website link the form could not hand over is neither opened nor counted
+    Given the form asks for the advertiser's website before any submission, or the app has no delegate
+    When the form then reports website_cta_click
+    Then no link was handed to the app and no click is fired
+
+  Scenario: A tap on a form whose background load failed retries it and opens it
+    Given a form that was never opened failed retryably
+    When the viewer taps it
+    Then it retries at once, without a hidden-form slot, and activates when prepared
+
+  Scenario: A page that stops answering the handshake fails retryably
+    Given the page never says it is ready, never finishes preparing, never activates, or never applies the prefill
+    When its deadline passes
+    Then the form fails with temporary_failure, retryable
+    And retry loads the page again in the same surface and a pending tap still activates it
+    And every answer, failure and disposal stops the clock
+
+  Scenario: A device clock that is wrong does not expire a good form
+    Given the device clock is sixteen minutes ahead of the server's
+    When the viewer taps within the form's real lifetime
+    Then the form opens
+    And a deadline passed on the monotonic clock expires it whatever the device clock says
+
+  Scenario: A tap past the deadline expires the form and tears the surface down
+    When the viewer taps after the deadline
+    Then the state is expired, the page is gone, nothing was loaded or activated
+
+  Scenario: A bridge_ready the contract refuses fails the form
+    Given the page has not been ready yet
+    When it sends a bridge_ready with a missing or unknown field
+    Then the form fails with bridge_error, not retryable, and nothing was sent
+
+  Scenario: A page that leaves the form after it loaded ends the form
+    When the loaded page tries to navigate away
+    Then the form fails with navigation_blocked, not retryable, and the surface is torn down
+
+  Scenario: A lost renderer while activating keeps the tap
+    Given the viewer tapped and the form was activating
+    When the renderer is lost and the app retries
+    Then the page loads again and the form activates when prepared
+    And once activated, a lost renderer is final
+
+  Scenario: The controller names its form instance
+    Then formInstanceId is the one of the descriptor the controller was created for
+
+  Scenario: The app can dispose every live form
+    When the app disposes every lead form
+    Then each delegate hears disposed, pending lookups are dropped, and forms created afterwards work

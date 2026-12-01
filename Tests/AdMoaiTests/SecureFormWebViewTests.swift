@@ -169,8 +169,8 @@ import Testing
             )
             await Self.wait { h.surface.cancelledNavigationCount == 5 }
             #expect(h.surface.cancelledNavigationCount == 5)
-            #expect(h.loadFailures == 0, "a navigation the surface cancelled is not a load failure")
-            #expect(h.failures.isEmpty, "after a commit the form keeps working")
+            // Each cancelled navigation after the commit ends the form: the page is no longer the form.
+            #expect(h.failures == Array(repeating: .navigatedAway, count: 5))
         }
 
         // Scenario 6

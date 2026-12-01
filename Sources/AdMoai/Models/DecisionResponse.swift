@@ -94,7 +94,11 @@ extension Creative {
         self.delivery = try? c.decode(String.self, forKey: .delivery)
         self.vast = try? c.decode(VastData.self, forKey: .vast)
         self.journey = try? c.decode(CreativeJourney.self, forKey: .journey)
-        self.interactiveExperience = InteractiveExperience.read(from: c, forKey: CodingKeys.interactiveExperience)
+        self.interactiveExperience = InteractiveExperience.read(
+            from: c,
+            forKey: CodingKeys.interactiveExperience,
+            anchor: decoder.userInfo[ServerTimeAnchor.userInfoKey] as? ServerTimeAnchor
+        )
         // Decoded straight off the wire rather than through `contents`' `AnyCodable` values,
         // so the points arrive typed without a re-encode round trip. Tolerant at both levels:
         // a malformed entry is dropped and a malformed point inside a good entry is dropped,

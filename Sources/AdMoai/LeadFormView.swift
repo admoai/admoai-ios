@@ -17,7 +17,7 @@ import Foundation
         /// `isHidden` and `alpha` of every ancestor: a change anywhere up the chain moves visibility.
         private var ancestorObservations: [NSKeyValueObservation] = []
 
-        init(content: UIView?, presentation: LeadFormPresentation, controller: LeadFormController) {
+        init(content: UIView?, presentation: FormPresentation, controller: LeadFormController) {
             self.controller = controller
             super.init(frame: .zero)
             backgroundColor = .clear
@@ -169,7 +169,7 @@ import Foundation
     final class LeadFormViewController: UIViewController {
         private let formView: UIView
 
-        init(formView: UIView, presentation: LeadFormPresentation) {
+        init(formView: UIView, presentation: FormPresentation) {
             self.formView = formView
             super.init(nibName: nil, bundle: nil)
             if presentation == .fullScreen {
@@ -205,9 +205,15 @@ import Foundation
         }
 
         /// A view controller hosting ``formView``, for a form the app presents modally. Full screen
-        /// forms use `.fullScreen` modal presentation. Create it once per controller.
+        /// forms use `.fullScreen` modal presentation. One instance per controller: asking again
+        /// returns the same one, since the form's single view cannot be hosted by two.
         var formViewController: UIViewController {
-            LeadFormViewController(formView: formView, presentation: presentation)
+            if let existing = modalHost as? LeadFormViewController {
+                return existing
+            }
+            let host = LeadFormViewController(formView: formView, presentation: presentation)
+            modalHost = host
+            return host
         }
     }
 #endif

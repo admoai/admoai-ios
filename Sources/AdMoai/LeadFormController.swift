@@ -23,9 +23,11 @@ public enum LeadFormState: Equatable {
     ///   page answered 404 or another 4xx, except 408 and 429). Not retryable: stop offering the
     ///   form on this ad.
     /// - `temporary_failure`: the form page could not be loaded (a 5xx server error, 429 rate
-    ///   limited, 408 timeout, or no network).
-    ///   Retryable: `retry()` loads it again.
-    /// - `navigation_blocked`: the page tried to leave the form, so the SDK closed it.
+    ///   limited, 408 timeout, or no network), or it loaded and then did not answer in time (it
+    ///   never said it was ready, never finished preparing or activating, or never applied the
+    ///   prefill). Retryable: `retry()` loads it again.
+    /// - `navigation_blocked`: the page tried to leave the form (a redirect, a reload, another
+    ///   address), so the SDK closed it. Not retryable.
     /// - `renderer_gone`: the page's web content process ended. Retryable before activation.
     /// - `reloaded`: the page reloaded after activation and lost what the viewer typed.
     /// - `bridge_error`: the page and the SDK could not talk (an unsupported bridge version).
@@ -37,7 +39,7 @@ public enum LeadFormState: Equatable {
 }
 
 /// Why the form asks the app to open a web address.
-public enum LeadFormLinkPurpose: String, Equatable, Sendable {
+public enum ExternalLinkPurpose: String, Equatable, Sendable {
     /// The form's privacy policy, available any time the form is shown.
     case privacyPolicy = "privacy_policy"
     /// The advertiser's website, offered only after the form was submitted.
@@ -52,12 +54,10 @@ public protocol LeadFormControllerDelegate: AnyObject {
     /// The form asks the app to open `url` (always `https`). Open it outside the form, for example
     /// in an `SFSafariViewController`: the form and the answers typed so far stay as they are.
     /// Do not add the form's identifiers or any value to it.
-    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose)
-}
-
-public extension LeadFormControllerDelegate {
-    /// Ignores the request: the link is not opened.
-    func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: LeadFormLinkPurpose) {}
+    ///
+    /// Required: a form that cannot hand its links over cannot show the viewer the privacy policy,
+    /// and the advertiser's website link would count as clicked without opening.
+    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose)
 }
 
 // MARK: - Transport seam
@@ -74,6 +74,9 @@ enum LeadFormLoadFailure: Equatable {
     case blocked
     /// The web content process ended.
     case rendererLost
+    /// The page committed and then tried to navigate the main frame somewhere else (a redirect, a
+    /// reload, a form post): the surface cancelled it, and the form cannot be trusted to continue.
+    case navigatedAway
 }
 
 /// What the controller needs from the surface that hosts the form page. Production is
@@ -87,6 +90,42 @@ protocol LeadFormTransport: AnyObject {
     func load(_ url: URL)
     func send(_ message: String)
     func teardown()
+}
+
+// MARK: - Clock seam
+
+/// Something that can be called off.
+@MainActor
+protocol LeadFormCancellable: AnyObject {
+    func cancel()
+}
+
+/// Runs an action once, after a delay, on the main actor. Production sleeps; tests advance a
+/// manual one, so a deadline is judged without waiting for it.
+@MainActor
+protocol LeadFormScheduler: AnyObject {
+    func schedule(afterMs: Int, _ action: @escaping @MainActor () -> Void) -> LeadFormCancellable
+}
+
+@MainActor
+final class TaskLeadFormScheduler: LeadFormScheduler {
+    private final class Handle: LeadFormCancellable {
+        var task: Task<Void, Never>?
+
+        func cancel() {
+            task?.cancel()
+        }
+    }
+
+    func schedule(afterMs: Int, _ action: @escaping @MainActor () -> Void) -> LeadFormCancellable {
+        let handle = Handle()
+        handle.task = Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(max(afterMs, 0)) * 1_000_000)
+            guard !Task.isCancelled else { return }
+            action()
+        }
+        return handle
+    }
 }
 
 // MARK: - Controller
@@ -113,17 +152,26 @@ protocol LeadFormTransport: AnyObject {
 public final class LeadFormController {
     public weak var delegate: LeadFormControllerDelegate?
     public private(set) var state: LeadFormState = .idle
-    public let presentation: LeadFormPresentation
+    public let presentation: FormPresentation
+    /// The form instance this controller drives (`formInstanceId` of the descriptor it was created
+    /// for). Not a secret; use it to correlate your own logs.
+    public var formInstanceId: String {
+        experience.formInstanceId
+    }
 
     /// Minted per controller; reaches the page only in the launch URL's fragment.
     let channel: String
     /// The platform container the app shows, created on demand (see `LeadFormView`).
     var surfaceHost: AnyObject?
+    /// The modal host of the surface, created on demand and kept: one per controller.
+    var modalHost: AnyObject?
     let transport: LeadFormTransport
 
     private let experience: LeadGenerationExperience
     private let logger: Logger
     private let now: () -> Date
+    private let monotonicNowNs: () -> UInt64
+    private let scheduler: LeadFormScheduler
     private let optIn: InteractiveExperienceBox
     private let generation: Int
     private let prefillTimeoutMs: Int
@@ -145,13 +193,19 @@ public final class LeadFormController {
     private var hasBeenVisible = false
     private var prefillStarted = false
     private var isDisposed = false
+    /// The handshake step the page is being waited on for, and its clock. Only one runs at a time.
+    private var handshake: (deadline: LeadFormBridge.HandshakeDeadline, timer: LeadFormCancellable)?
+    /// A `website_cta` link was handed to the delegate: only then can its click count.
+    private var websiteLinkHandedOver = false
 
     init(
         experience: LeadGenerationExperience,
-        presentation: LeadFormPresentation,
+        presentation: FormPresentation,
         transport: LeadFormTransport,
         logger: Logger,
         now: @escaping () -> Date = Date.init,
+        monotonicNowNs: @escaping () -> UInt64 = MonotonicClock.nowNs,
+        scheduler: LeadFormScheduler? = nil,
         optIn: InteractiveExperienceBox = InteractiveExperienceBox(),
         prefillTimeoutMs: Int = LeadFormBridge.Limits.prefillLookupTimeoutMs,
         fireTracking: @escaping LeadFormTracking.Send = { _, done in done(true) },
@@ -162,6 +216,8 @@ public final class LeadFormController {
         self.transport = transport
         self.logger = logger
         self.now = now
+        self.monotonicNowNs = monotonicNowNs
+        self.scheduler = scheduler ?? TaskLeadFormScheduler()
         self.optIn = optIn
         self.prefillTimeoutMs = prefillTimeoutMs
         generation = optIn.snapshot().generation
@@ -194,10 +250,7 @@ public final class LeadFormController {
     /// opened, disposed or fails.
     public func prepare() {
         guard !isDisposed, state == .idle else { return }
-        guard now() < experience.expiresAt else {
-            set(.expired)
-            return
-        }
+        guard !expireIfPastDeadline() else { return }
         if optIn.hiddenFormGate.acquire(self) {
             startPreparing()
         }
@@ -219,15 +272,20 @@ public final class LeadFormController {
             optIn.hiddenFormGate.release(self)
             return
         }
-        guard now() < experience.expiresAt else {
-            set(.expired)
-            return
-        }
+        guard !expireIfPastDeadline() else { return }
         startPreparing()
     }
 
     private func startPreparing() {
         set(.preparing)
+        loadPage()
+    }
+
+    /// Loads the launch address and waits for the page's `bridge_ready`.
+    private func loadPage() {
+        if let deadline = LeadFormBridge.Limits.handshakeDeadlines.first(where: { $0.startsWhen == .load }) {
+            startClock(deadline)
+        }
         transport.load(launchURL())
     }
 
@@ -240,10 +298,7 @@ public final class LeadFormController {
         switch state {
         case .idle:
             openRequested = true
-            guard now() < experience.expiresAt else {
-                set(.expired)
-                return
-            }
+            guard !expireIfPastDeadline() else { return }
             startPreparing()
         case .preparing:
             openRequested = true
@@ -251,8 +306,10 @@ public final class LeadFormController {
         case .prepared:
             openRequested = true
             sendActivate()
-        case .failed(_, retryable: true) where retryQueued:
-            // The viewer tapped a form whose retry was waiting for a slot: an opened form needs none.
+        case .failed(_, retryable: true):
+            // The viewer tapped a form that failed in the background (or whose retry was waiting for
+            // a slot): an opened form needs no slot, and it retries now rather than at the app's
+            // next `retry()`, so the tap is not lost.
             retryQueued = false
             openRequested = true
             performRetry()
@@ -283,7 +340,7 @@ public final class LeadFormController {
             guard !expireIfPastDeadline() else { return }
             resetPageScopedState()
             set(.preparing)
-            transport.load(launchURL())
+            loadPage()
         } else if retryIsActivation {
             retryIsActivation = false
             sendActivate()
@@ -299,16 +356,72 @@ public final class LeadFormController {
         context = LeadFormBridge.Context()
         requestedKeys = []
         activated = false
+        prefillStarted = false
         retryIsActivation = false
         pageThinksVisible = false
     }
 
-    /// Moves to `expired` when the descriptor's deadline has passed. Nothing is sent.
+    /// Whether the descriptor's authorization has lapsed. The deadline is read off a monotonic
+    /// clock when the descriptor was decoded with one, so the device's clock (set wrong, or changed
+    /// while the form waited) neither expires a good form nor keeps a lapsed one alive; a descriptor
+    /// built without one is judged by its `expiresAt` against the clock.
+    private func isPastDeadline() -> Bool {
+        if let deadline = experience.deadlineMonotonicNs {
+            return monotonicNowNs() >= deadline
+        }
+        return now() >= experience.expiresAt
+    }
+
+    /// Moves to `expired` when the descriptor's deadline has passed. Nothing is sent, and the
+    /// surface goes: the page holds the preparation token.
     @discardableResult
     private func expireIfPastDeadline() -> Bool {
-        guard now() >= experience.expiresAt else { return false }
+        guard isPastDeadline() else { return false }
         set(.expired)
+        tearDownTransport()
         return true
+    }
+
+    private func tearDownTransport() {
+        transport.onMessage = nil
+        transport.onLoadFailed = nil
+        transport.teardown()
+    }
+
+    // MARK: Handshake clocks
+
+    /// Starts the clock for `step`, replacing any other: the handshake waits on one answer at a time.
+    private func startClock(_ deadline: LeadFormBridge.HandshakeDeadline) {
+        handshake?.timer.cancel()
+        let timer = scheduler.schedule(afterMs: deadline.timeoutMs) { [weak self] in
+            self?.handshakeExpired(deadline)
+        }
+        handshake = (deadline, timer)
+    }
+
+    /// Stops the running clock when the page's answer `wireType` is one that ends it.
+    private func stopClock(onAnswer wireType: String) {
+        guard let current = handshake, current.deadline.endsOn.contains(wireType) else { return }
+        current.timer.cancel()
+        handshake = nil
+    }
+
+    private func stopClocks() {
+        handshake?.timer.cancel()
+        handshake = nil
+    }
+
+    /// The page did not answer in time: the form failed, and `retry()` loads the page again.
+    private func handshakeExpired(_ deadline: LeadFormBridge.HandshakeDeadline) {
+        guard !isDisposed, !isFinished, handshake?.deadline == deadline else { return }
+        handshake = nil
+        logger.warning("Lead form page missed the \(deadline.key, privacy: .public) deadline")
+        retryIsReload = true
+        retryIsActivation = false
+        set(.failed(
+            errorCode: LeadFormBridge.Limits.handshakeTimeoutErrorCode,
+            retryable: LeadFormBridge.Limits.handshakeOutcomeRetryable
+        ))
     }
 
     /// Hands the viewer's back press to the form. While the form is on screen (shown, submitting,
@@ -349,9 +462,8 @@ public final class LeadFormController {
             transport.send(text)
         }
         isDisposed = true
-        transport.onMessage = nil
-        transport.onLoadFailed = nil
-        transport.teardown()
+        stopClocks()
+        tearDownTransport()
         state = .disposed
         optIn.hiddenFormGate.release(self)
         delegate?.leadFormController(self, didChange: .disposed)
@@ -411,9 +523,10 @@ public final class LeadFormController {
         switch result {
         case let .failure(rejection):
             logger.warning("Lead form bridge refused a message: \(rejection.description, privacy: .public)")
-            // A page that speaks a bridge version this SDK does not: the form is unavailable on this
-            // app version. Nothing was sent, so the token never left.
-            if rejection.isUnsupportedBridgeVersion, !isFinished {
+            // A page that speaks a bridge version this SDK does not, or whose first word is not a
+            // valid `bridge_ready`: it can never complete the handshake, and the form is unavailable.
+            // Nothing was sent, so the token never left.
+            if rejection.isUnsupportedBridgeVersion || refusedFirstBridgeReady(text), !isFinished {
                 set(.failed(errorCode: "bridge_error", retryable: false))
             }
         case let .success(message):
@@ -428,20 +541,33 @@ public final class LeadFormController {
         }
     }
 
+    /// Whether `text` claims to be a `bridge_ready` and the page has not been ready yet. Only the
+    /// message's type is read; nothing of it is logged.
+    private func refusedFirstBridgeReady(_ text: String) -> Bool {
+        guard !bridgeReadySeen, case let .success(envelope) = BridgeEnvelope.decode(text) else { return false }
+        return envelope.type == "bridge_ready"
+    }
+
     /// The page failed to load, was blocked, or lost its renderer. Only the entry page counts: once
     /// the bridge is up, a load error is not the form failing to load. A lost renderer after
     /// activation is final (the answers typed so far are gone); before, loading again is safe.
     private func loadFailed(_ failure: LeadFormLoadFailure) {
         guard !isDisposed, !isFinished else { return }
+        if failure == .navigatedAway {
+            // The page left the form after it committed: whatever is on screen is no longer the form.
+            set(.failed(errorCode: "navigation_blocked", retryable: false))
+            tearDownTransport()
+            return
+        }
         if failure == .rendererLost {
-            if activated {
+            if case .failed(_, retryable: true) = state {
+                // A retryable failure from the page: its renderer is gone too, so retry must reload.
+                retryIsReload = true
+            } else if activated {
                 set(.failed(errorCode: "renderer_gone", retryable: false))
             } else if [.preparing, .prepared, .activating].contains(state) {
                 retryIsReload = true
                 set(.failed(errorCode: "renderer_gone", retryable: true))
-            } else if case .failed(_, retryable: true) = state {
-                // A retryable failure from the page: its renderer is gone too, so retry must reload.
-                retryIsReload = true
             }
             return
         }
@@ -452,7 +578,7 @@ public final class LeadFormController {
             set(.failed(errorCode: "form_not_available", retryable: false))
         case .blocked:
             set(.failed(errorCode: "navigation_blocked", retryable: false))
-        case .transient, .rendererLost:
+        case .transient, .rendererLost, .navigatedAway:
             retryIsReload = true
             set(.failed(errorCode: "temporary_failure", retryable: true))
         }
@@ -470,14 +596,25 @@ public final class LeadFormController {
         case .bridgeReady:
             handleBridgeReady()
         case .prepared:
-            guard state == .preparing else { return }
+            if case .failed(_, retryable: true) = state {
+                // The page recovered by itself (its own "Try again"): carry on from where it is.
+                resumeAfterPageRecovered()
+            } else {
+                guard state == .preparing else { return }
+            }
+            stopClock(onAnswer: "prepared")
             set(.prepared)
             // The delegate may itself have opened the form from the callback.
             if openRequested, state == .prepared {
                 sendActivate()
             }
         case let .activated(_, keys, events):
+            if case .failed(_, retryable: true) = state, !activated {
+                resumeAfterPageRecovered()
+                set(.activating)
+            }
             guard state == .activating, !activated else { return }
+            stopClock(onAnswer: "activated")
             activated = true
             requestedKeys = Set(keys)
             context.activatedEvents = Set(events.keys)
@@ -485,12 +622,14 @@ public final class LeadFormController {
             startPrefill()
         case .prefillApplied:
             guard state == .activating, activated else { return }
+            stopClock(onAnswer: "prefill_applied")
             set(.readyToShow)
             if surfaceVisible {
                 showIfReady()
             }
         case let .prepareFailed(code, retryable):
             guard state == .preparing || state == .activating else { return }
+            stopClock(onAnswer: "prepare_failed")
             if code == .expired {
                 set(.expired)
                 return
@@ -504,8 +643,21 @@ public final class LeadFormController {
         case .requestClose:
             delegate?.leadFormControllerDidRequestClose(self)
         case let .requestExternalURL(purpose, url):
-            delegate?.leadFormController(self, openExternalURL: url, purpose: purpose.linkPurpose)
+            guard let delegate else {
+                logger.warning("Lead form link not handed over: the app has no delegate")
+                return
+            }
+            if purpose == .websiteCta {
+                websiteLinkHandedOver = true
+            }
+            delegate.leadFormController(self, openExternalURL: url, purpose: purpose)
         case let .event(name):
+            // The advertiser is billed for a website click the viewer could make: one whose link
+            // this controller never handed to the app did not happen.
+            if name == .websiteCtaClick, !websiteLinkHandedOver {
+                logger.warning("Lead form website click dropped: no website link was handed to the app")
+                return
+            }
             tracking.event(name)
         case .submitting:
             guard hasBeenVisible, state == .visible || state == .readyToShow else { return }
@@ -525,6 +677,7 @@ public final class LeadFormController {
     private func handleBridgeReady() {
         let wasSeen = bridgeReadySeen
         bridgeReadySeen = true
+        stopClock(onAnswer: "bridge_ready")
         switch state {
         case .preparing, .prepared, .activating:
             break
@@ -547,6 +700,15 @@ public final class LeadFormController {
         send(.initialize(preparationToken: experience.preparationToken, presentation: presentation))
     }
 
+    /// A `prepared` or `activated` from a form whose failure the app was told is retryable: the page
+    /// ran its own retry and is listening again, so nothing needs reloading and the app's `retry()`
+    /// has nothing left to do.
+    private func resumeAfterPageRecovered() {
+        retryIsReload = false
+        retryIsActivation = false
+        retryQueued = false
+    }
+
     // MARK: Outgoing
 
     private func sendActivate() {
@@ -567,6 +729,11 @@ public final class LeadFormController {
             )
             exchanged.insert(message.wireType)
             transport.send(text)
+            if let deadline = LeadFormBridge.Limits.handshakeDeadlines.first(where: {
+                $0.startsWhen == .sent && $0.startsAfter.contains(message.wireType)
+            }) {
+                startClock(deadline)
+            }
             return true
         } catch {
             let reason = (error as? BridgeRejection)?.description ?? "not encodable"
@@ -617,8 +784,12 @@ public final class LeadFormController {
         state = newState
         switch newState {
         case .failed, .expired:
-            // A form that can no longer be shown stops counting against the hidden-form bound.
+            // A form that can no longer be shown stops counting against the hidden-form bound, and
+            // nothing is waited for any more.
+            stopClocks()
             optIn.hiddenFormGate.release(self)
+        case .submitted:
+            stopClocks()
         default:
             break
         }
@@ -650,7 +821,7 @@ public extension AdMoai {
     /// (``enableInteractiveExperiences(valueProvider:)``) or the platform has no secure form view.
     func makeLeadFormController(
         for experience: LeadGenerationExperience,
-        presentation: LeadFormPresentation
+        presentation: FormPresentation
     ) -> LeadFormController? {
         guard interactiveExperienceBox.isEnabled else { return nil }
         // The id travels in the launch address and in every bridge message: one the contract would
@@ -671,15 +842,6 @@ public extension AdMoai {
         #else
             return nil
         #endif
-    }
-}
-
-extension ExternalURLPurpose {
-    var linkPurpose: LeadFormLinkPurpose {
-        switch self {
-        case .privacyPolicy: .privacyPolicy
-        case .websiteCta: .websiteCta
-        }
     }
 }
 

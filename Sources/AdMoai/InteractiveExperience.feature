@@ -92,3 +92,9 @@ Feature: Interactive experiences are opt-in and decoded safely
     When the app switches to another provider
     Then reading the provider and its generation together gives the new provider with a newer generation
     And a form created for the old generation can no longer reach any provider
+
+  Scenario: A form's deadline follows the monotonic clock, anchored by the server's date
+    Given a decision response whose form expires ten minutes after the server's own Date header
+    When the device's clock is sixteen minutes ahead, or the response carries no Date header
+    Then the form still has its ten minutes, counted on the device's monotonic clock from when the response arrived
+    And without a Date header the device's clock at arrival stands in for the server's

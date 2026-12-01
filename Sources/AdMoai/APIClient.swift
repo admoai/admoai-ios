@@ -89,9 +89,15 @@ internal class AdMoaiClient {
             case 200:
                 do {
                     let rawBody = String(data: data, encoding: .utf8)
+                    // A deadline in the body (a form's `expiresAt`) is placed on the monotonic clock
+                    // from when this response arrived, by the server's own `Date`.
+                    let decoder = JSONDecoder()
+                    decoder.userInfo[ServerTimeAnchor.userInfoKey] = ServerTimeAnchor.capture(
+                        dateHeader: httpResponse.value(forHTTPHeaderField: "Date")
+                    )
                     return try APIResponse(
                         response: httpResponse,
-                        body: JSONDecoder().decode(APIResponseBody<T>.self, from: data),
+                        body: decoder.decode(APIResponseBody<T>.self, from: data),
                         rawBody: rawBody
                     )
                 } catch {

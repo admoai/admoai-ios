@@ -43,10 +43,10 @@ Feature: The form runs in a locked-down web view that talks only through the bri
     Then it uses non-persistent storage
     And after teardown it is released
 
-  Scenario: A refused navigation before the first commit fails the form, after it the form keeps working
+  Scenario: A refused navigation fails the form, before the first commit and after it
     When the launch address redirects, so the surface refuses it before any page committed
     Then the form fails with navigation_blocked, because nothing will ever answer
-    But when a loaded form tries to leave, the navigation is cancelled and the form keeps working
+    And when a loaded form tries to leave (a redirect, a reload, a post), the navigation is cancelled and the form fails the same way
 
   Scenario: A disposed surface navigates nowhere
     Given the surface was disposed while its web view may still be on screen

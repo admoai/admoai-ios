@@ -62,3 +62,6 @@ Feature: The SDK and the form speak one validated message protocol
 
   Scenario: The SDK's table equals the contract
     Then every vendored message, field, limit, enum and pattern equals the SDK's, except those added by the pack delta
+
+  Scenario: The handshake deadlines equal the contract
+    Then the SDK's four handshake clocks, when each starts and stops, and the failure an expiry ends with equal the vendored contract

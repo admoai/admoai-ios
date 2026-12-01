@@ -258,9 +258,11 @@ import Foundation
             }
             decisionHandler(allowed ? .allow : .cancel)
             // Refused before any page committed (the launch address redirected): no form will ever
-            // answer. After a commit, the form stays and the navigation is simply cancelled.
-            if !allowed, isMainFrame, !hasCommitted {
-                onLoadFailed?(.blocked)
+            // answer. Refused after a commit (the page redirected, reloaded or went elsewhere): the
+            // navigation is cancelled and the form ends, since nothing says what the page is now in.
+            // After teardown the surface cancels everything on purpose and reports nothing.
+            if !allowed, isMainFrame, !isTornDown {
+                onLoadFailed?(hasCommitted ? .navigatedAway : .blocked)
             }
         }
 

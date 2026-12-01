@@ -29,6 +29,7 @@ import Testing
             }
 
             func leadFormControllerDidRequestClose(_: LeadFormController) {}
+            func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: ExternalLinkPurpose) {}
         }
 
         @MainActor
@@ -99,6 +100,14 @@ import Testing
             #expect(LeadFormView.isInBackground(sceneState: .unattached, applicationState: .active))
             #expect(LeadFormView.isInBackground(sceneState: nil, applicationState: .background))
             #expect(!LeadFormView.isInBackground(sceneState: nil, applicationState: .inactive))
+        }
+
+        // Scenario 6: one view controller per controller.
+        @Test func theModalHostIsOneInstancePerController() {
+            let h = Harness()
+            let first = h.controller.formViewController
+            #expect(h.controller.formViewController === first)
+            #expect(first.view === h.controller.formView)
         }
 
         // Scenario 3: hiding an ancestor, not only the view, hides the form.
