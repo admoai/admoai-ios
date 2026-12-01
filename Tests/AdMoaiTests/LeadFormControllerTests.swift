@@ -16,12 +16,19 @@ struct LeadFormControllerTests {
     private final class FakeTransport: LeadFormTransport {
         var onMessage: ((String) -> Void)?
         var onLoadFailed: ((LeadFormLoadFailure) -> Void)?
+        var onCommit: (() -> Void)?
         private(set) var loads: [URL] = []
         private(set) var sentTexts: [String] = []
         private(set) var teardowns = 0
+        /// A load commits at once, as a fast network would; a test turns it off to hold the new page
+        /// back and call `onCommit` itself.
+        var commitsOnLoad = true
 
         func load(_ url: URL) {
             loads.append(url)
+            if commitsOnLoad {
+                onCommit?()
+            }
         }
 
         func send(_ message: String) {
@@ -52,7 +59,7 @@ struct LeadFormControllerTests {
             closeRequests += 1
         }
 
-        func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: ExternalLinkPurpose) {}
+        func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: LeadFormLinkPurpose) {}
     }
 
     /// A scheduler the test advances by hand.
@@ -152,11 +159,11 @@ struct LeadFormControllerTests {
     }
 
     private final class LinkRecorder: LeadFormControllerDelegate {
-        var links: [(url: URL, purpose: ExternalLinkPurpose)] = []
+        var links: [(url: URL, purpose: LeadFormLinkPurpose)] = []
 
         func leadFormController(_: LeadFormController, didChange _: LeadFormState) {}
         func leadFormControllerDidRequestClose(_: LeadFormController) {}
-        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose) {
+        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
             links.append((url, purpose))
         }
     }
@@ -190,7 +197,7 @@ struct LeadFormControllerTests {
         let fired = Fired()
 
         init(
-            presentation: FormPresentation = .fullScreen,
+            presentation: LeadFormPresentation = .fullScreen,
             expiresIn: TimeInterval = 3600,
             box: InteractiveExperienceBox = InteractiveExperienceBox(),
             provider: LeadFormValueProvider? = nil,
@@ -550,7 +557,7 @@ struct LeadFormControllerTests {
 
     // Scenario 16
     @Test func bothPresentationsReachTheForm() {
-        for (presentation, wire) in [(FormPresentation.inline, "inline"), (.fullScreen, "full_screen")] {
+        for (presentation, wire) in [(LeadFormPresentation.inline, "inline"), (.fullScreen, "full_screen")] {
             let h = Harness(presentation: presentation)
             h.controller.prepare()
             h.bridgeReady()
@@ -1390,7 +1397,6 @@ extension LeadFormControllerTests {
         #expect(h.fired.urls.isEmpty)
     }
 
-    // Scenario 50
     // Scenario 59
     @Test func aTapOnAFailedFormPastItsDeadlineExpiresIt() {
         let h = Harness(expiresIn: 60)
@@ -1405,6 +1411,7 @@ extension LeadFormControllerTests {
         #expect(h.transport.teardowns == 1)
     }
 
+    // Scenario 50
     @Test func aTapOnAFormWhoseBackgroundLoadFailedRetriesAndOpensIt() {
         let h = Harness()
         h.controller.prepare()
@@ -1728,8 +1735,8 @@ extension LeadFormControllerTests {
         h.activated()
         other.controller.prepare()
         sdk.disposeAllLeadForms()
-        await Self.waitUntil { h.controller.state == .disposed && other.controller.state == .disposed }
-        #expect(h.controller.state == .disposed)
+        #expect(h.controller.state == .disposed, "every live form is disposed before the call returns")
+        #expect(other.controller.state == .disposed)
         #expect(other.controller.state == .disposed)
         #expect(h.recorder.states.last == .disposed)
         try? await Task.sleep(nanoseconds: 200_000_000)
@@ -1738,5 +1745,248 @@ extension LeadFormControllerTests {
         let next = Harness(box: box)
         next.controller.prepare()
         #expect(next.controller.state == .preparing)
+    }
+
+    // MARK: Foreground time, refused answers, reload silence, visible bound
+
+    private final class Counter {
+        var value = 0
+    }
+
+    /// Open, tap through the handshake and reach `readyToShow` with the surface never shown.
+    private static func reachReadyToShow(_ h: Harness) {
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.activated()
+        h.runtime("prefill_applied")
+    }
+
+    // Scenario 60
+    @Test func aHandshakeDeadlineCountsForegroundTimeOnly() {
+        let h = Harness()
+        h.controller.open()
+        #expect(h.scheduler.running == [20000])
+        h.scheduler.advance(ms: 10000)
+        h.monotonic.ns += 10_000_000_000
+        h.controller.appDidEnterBackground()
+        #expect(h.scheduler.running.isEmpty, "the clock stops in the background")
+        h.scheduler.advance(ms: 60000)
+        h.monotonic.ns += 60_000_000_000
+        #expect(h.controller.state == .preparing, "a minute away does not fail the form")
+        h.controller.appWillEnterForeground()
+        #expect(h.scheduler.running == [10000], "it resumes with the time it had left")
+        h.scheduler.advance(ms: 9999)
+        #expect(h.controller.state == .preparing)
+        h.scheduler.advance(ms: 1)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+    }
+
+    // Scenario 60
+    @Test func theVisibleDeadlineAlsoPausesInTheBackground() {
+        let h = Harness()
+        Self.reachReadyToShow(h)
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.visibleTimeoutMs])
+        h.scheduler.advance(ms: 12000)
+        h.monotonic.ns += 12_000_000_000
+        h.controller.appDidEnterBackground()
+        h.scheduler.advance(ms: 120_000)
+        h.monotonic.ns += 120_000_000_000
+        #expect(h.controller.state == .readyToShow)
+        h.controller.appWillEnterForeground()
+        #expect(h.scheduler.running == [18000])
+        h.scheduler.advance(ms: 18000)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+    }
+
+    // Scenario 60
+    @Test func theDescriptorsExpiryIsNotPausedByTheBackground() {
+        let h = Harness(expiresIn: 60)
+        h.controller.prepare()
+        h.bridgeReady()
+        h.prepared()
+        h.controller.appDidEnterBackground()
+        h.clock.date = h.clock.date.addingTimeInterval(61)
+        h.controller.appWillEnterForeground()
+        h.controller.open()
+        #expect(h.controller.state == .expired, "an authorization that lapsed while away stays lapsed")
+        #expect(h.sentTypes == ["initialize"], "no activate carries it further")
+    }
+
+    // Scenario 60
+    @Test func theBoxTellsEveryLiveFormTheAppWentAwayAndCameBack() {
+        let box = InteractiveExperienceBox()
+        let h = Harness(box: box)
+        h.controller.open()
+        box.appDidEnterBackground()
+        #expect(h.scheduler.running.isEmpty)
+        let late = Harness(box: box)
+        late.controller.open()
+        #expect(late.scheduler.running.isEmpty, "a form created while the app is away starts paused")
+        box.appWillEnterForeground()
+        #expect(h.scheduler.running == [20000])
+        #expect(late.scheduler.running == [20000])
+    }
+
+    // Scenario 60
+    @Test func theProductionSchedulerFiresOnceAndNeverFiresACancelledAction() async {
+        let scheduler = TaskLeadFormScheduler()
+        let fired = Counter()
+        let cancelled = Counter()
+        _ = scheduler.schedule(afterMs: 50) { fired.value += 1 }
+        let handle = scheduler.schedule(afterMs: 50) { cancelled.value += 1 }
+        handle.cancel()
+        await Self.waitUntil { fired.value >= 1 }
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(fired.value == 1)
+        #expect(cancelled.value == 0)
+    }
+
+    // Scenario 61
+    @Test func aRefusedMessageTheFormWasWaitingForEndsItAtOnce() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.activatedTimeoutMs])
+        h.runtime("activated", [
+            "formVersionId": .string("form_version_01KG000000000000000000V003"),
+            "requestedAttributeKeys": .array([.string("email")]),
+            "events": .array([.object([
+                "name": .string("not_an_event"), "url": .string("https://api.example.invalid/track?t=a"),
+            ])]),
+        ])
+        #expect(h.controller.state == .failed(errorCode: "bridge_error", retryable: false))
+        #expect(h.scheduler.running.isEmpty, "the clock stopped")
+        h.scheduler.advance(ms: 10 * LeadFormBridge.Limits.activatedTimeoutMs)
+        #expect(h.controller.state == .failed(errorCode: "bridge_error", retryable: false), "no timeout follows")
+    }
+
+    // Scenario 61
+    @Test func aRefusedMessageOfAnotherTypeLeavesTheFormWaiting() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.runtime("became_visible")
+        #expect(h.controller.state == .preparing)
+        #expect(h.scheduler.running == [LeadFormBridge.Limits.preparedTimeoutMs])
+    }
+
+    // Scenario 62
+    @Test func aReloadRetryIgnoresTheOldPageUntilTheNewOneCommits() {
+        let h = Harness()
+        h.transport.commitsOnLoad = false
+        h.controller.open()
+        h.bridgeReady()
+        h.scheduler.advance(ms: LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2)
+        h.bridgeReady()
+        #expect(h.sentTypes == ["initialize"], "a late bridge_ready from the old page is not answered")
+        h.prepared()
+        h.activated()
+        #expect(h.controller.state == .preparing, "nothing the old page says moves the form")
+        h.transport.onCommit?()
+        h.bridgeReady()
+        #expect(h.sentTypes == ["initialize", "initialize"], "the new page is answered")
+    }
+
+    // Scenario 63
+    @Test func aFormThatIsReadyButNeverShownFailsRetryablyAndRetryShowsItWithoutReloading() {
+        let h = Harness()
+        Self.reachReadyToShow(h)
+        #expect(h.controller.state == .readyToShow)
+        #expect(h.scheduler.running == [30000])
+        h.scheduler.advance(ms: 29999)
+        #expect(h.controller.state == .readyToShow)
+        h.scheduler.advance(ms: 1)
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.controller.state == .readyToShow)
+        #expect(h.transport.loads.count == 1, "the page is alive: nothing is reloaded")
+        #expect(h.scheduler.running == [30000], "the visible clock starts again")
+        h.controller.surfaceDidBecomeVisible()
+        #expect(h.controller.state == .visible)
+        #expect(h.sentTypes.last == "became_visible")
+        #expect(h.scheduler.running.isEmpty, "the first became_visible stops it")
+    }
+
+    // Scenario 63
+    @Test func aRetryWhileTheSurfaceIsAlreadyShownGoesVisibleAtOnce() {
+        let h = Harness()
+        Self.reachReadyToShow(h)
+        h.scheduler.advance(ms: 30000)
+        h.controller.surfaceDidBecomeVisible()
+        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        h.controller.retry()
+        #expect(h.controller.state == .visible)
+        #expect(h.sentTypes.last == "became_visible")
+        #expect(h.scheduler.running.isEmpty)
+    }
+
+    // Scenario 63
+    @Test func aFormWhoseSurfaceIsAlreadyShownWhenItIsReadyStartsNoVisibleClock() {
+        let h = Harness()
+        h.controller.open()
+        h.bridgeReady()
+        h.prepared()
+        h.activated()
+        h.controller.surfaceDidBecomeVisible()
+        h.runtime("prefill_applied")
+        #expect(h.controller.state == .visible)
+        #expect(h.scheduler.running.isEmpty)
+    }
+
+    // Scenario 64
+    @Test func aFormNotShownInTimeWhoseRendererWasLostIsReloadedOnRetry() {
+        let h = Harness()
+        Self.reachReadyToShow(h)
+        h.scheduler.advance(ms: 30000)
+        h.transport.onLoadFailed?(.rendererLost)
+        h.controller.retry()
+        #expect(h.transport.loads.count == 2, "the page is gone, so retry loads it again")
+        #expect(h.controller.state == .preparing)
+    }
+
+    // Scenario 65
+    @Test func aNeverOpenedFormThePageBroughtBackTakesAHiddenSlotAgain() {
+        let box = InteractiveExperienceBox()
+        let a = Harness(box: box)
+        a.controller.prepare()
+        a.bridgeReady()
+        a.scheduler.advance(ms: LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(a.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
+        // The failure freed its slot, so two other forms fill the bound.
+        let b = Harness(box: box)
+        let c = Harness(box: box)
+        b.controller.prepare()
+        c.controller.prepare()
+        #expect(b.controller.state == .preparing && c.controller.state == .preparing)
+        // The slow page answers after all: A is prepared again and waits for a slot.
+        a.prepared()
+        #expect(a.controller.state == .prepared)
+        let d = Harness(box: box)
+        b.controller.dispose()
+        d.controller.prepare()
+        #expect(d.controller.state == .idle, "A took the slot B freed, so D waits")
+        c.controller.dispose()
+        #expect(d.controller.state == .preparing)
+    }
+
+    // Scenario 65
+    @Test func aRecoveredNeverOpenedFormWithAFreeSlotCountsAgainstTheBound() {
+        let box = InteractiveExperienceBox()
+        let a = Harness(box: box)
+        a.controller.prepare()
+        a.bridgeReady()
+        a.scheduler.advance(ms: LeadFormBridge.Limits.preparedTimeoutMs)
+        a.prepared()
+        let b = Harness(box: box)
+        let c = Harness(box: box)
+        b.controller.prepare()
+        c.controller.prepare()
+        #expect(b.controller.state == .preparing)
+        #expect(c.controller.state == .idle, "A and B hold the two slots")
     }
 }

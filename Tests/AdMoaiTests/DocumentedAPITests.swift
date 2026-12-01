@@ -499,7 +499,7 @@ final class NoPrefillProvider: LeadFormValueProvider {
         }
 
         func prepare(for experience: LeadGenerationExperience, fullScreen: Bool = false) {
-            let presentation: FormPresentation = fullScreen ? .fullScreen : .inline
+            let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
             guard let controller = sdk.makeLeadFormController(for: experience, presentation: presentation) else {
                 return
             }
@@ -547,7 +547,7 @@ final class NoPrefillProvider: LeadFormValueProvider {
             closeForm(controller)
         }
 
-        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose _: ExternalLinkPurpose) {
+        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose _: LeadFormLinkPurpose) {
             (presentedForm ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
         }
 

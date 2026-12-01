@@ -17,6 +17,7 @@ import Testing
         private final class FakeTransport: LeadFormTransport {
             var onMessage: ((String) -> Void)?
             var onLoadFailed: ((LeadFormLoadFailure) -> Void)?
+            var onCommit: (() -> Void)?
             func load(_: URL) {}
             func send(_: String) {}
             func teardown() {}
@@ -29,7 +30,7 @@ import Testing
             }
 
             func leadFormControllerDidRequestClose(_: LeadFormController) {}
-            func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: ExternalLinkPurpose) {}
+            func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: LeadFormLinkPurpose) {}
         }
 
         @MainActor

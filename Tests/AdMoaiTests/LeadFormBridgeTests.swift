@@ -204,7 +204,7 @@ struct LeadFormBridgeTests {
             try encode(.initialize(preparationToken: String(repeating: "t", count: 4097), presentation: .inline))
         }
         #expect(StandardAttributeKey(rawValue: "homeAddress") == nil)
-        #expect(FormPresentation(rawValue: "modal") == nil)
+        #expect(LeadFormPresentation(rawValue: "modal") == nil)
         // back-before-visible has a valid shape and is refused by order: only these were exchanged.
         let beforeVisible: Set = [
             "bridge_ready", "initialize", "prepared", "activate", "activated", "prefill", "prefill_applied",

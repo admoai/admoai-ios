@@ -55,3 +55,12 @@ Feature: The form runs in a locked-down web view that talks only through the bri
   Scenario: The launch address is matched the way a browser matches it
     When the launch address is written with an upper-case scheme or host
     Then it is allowed against itself and against its lower-case form, and still nothing else is
+
+  Scenario: A second load of the launch address builds a new document
+    Given a form page that removed the fragment from its own address and has committed
+    When the surface loads the launch address again
+    Then a new document commits and speaks, and the surface reports the new commit
+
+  Scenario: The surface denies what the form never needs
+    When the page asks for the camera, the microphone or the viewer's location, opens a script dialog, or the viewer long-presses a link
+    Then media capture and location are refused, every dialog is answered at once with its refusing answer, and no link preview, context menu or callout appears

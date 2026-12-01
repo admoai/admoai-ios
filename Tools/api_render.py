@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Renders the AdMoai module's public symbol graph as one symbol per line.
 
-    Tools/api_render.py <symbolgraph dir> <out.txt>
+    Tools/api_render.py <out.txt> <symbolgraph dir> [<symbolgraph dir> ...]
 
 Reads AdMoai.symbols.json and AdMoai@*.symbols.json (public extensions on other modules'
-types) from `swift package dump-symbol-graph --minimum-access-level public`. Each line is
+types) from each directory, and renders the union, each line once: the macOS graph from
+`swift package dump-symbol-graph --minimum-access-level public`, and the iOS Simulator
+graph from `xcodebuild build -emit-symbol-graph` (it adds the UIKit-only symbols, such as
+`formView` and `formViewController`). Each line is
 the symbol's path (Type.member), its kind and its declaration as the compiler spells it,
 sorted so a type and its members stay together — readable in a PR diff without knowing
 Swift. The journey-e2e executable's graph is ignored: it is not shipped.
@@ -14,7 +17,9 @@ import json
 import os
 import sys
 
-src, out = sys.argv[1:3]
+if len(sys.argv) < 3:
+    sys.exit(__doc__)
+out, sources = sys.argv[1], sys.argv[2:]
 KIND = {
     "swift.class": "class", "swift.struct": "struct", "swift.enum": "enum", "swift.protocol": "protocol",
     "swift.enum.case": "case", "swift.init": "init", "swift.method": "method", "swift.type.method": "static method",
@@ -24,12 +29,21 @@ KIND = {
 }
 
 lines = set()
-files = [os.path.join(src, "AdMoai.symbols.json")] + sorted(glob.glob(os.path.join(src, "AdMoai@*.symbols.json")))
+files = []
+for src in sources:
+    main = os.path.join(src, "AdMoai.symbols.json")
+    if not os.path.isfile(main):
+        sys.exit(f"no AdMoai.symbols.json in {src}")
+    files += [main] + sorted(glob.glob(os.path.join(src, "AdMoai@*.symbols.json")))
 for path in files:
     graph = json.load(open(path))
     extended = os.path.basename(path)[len("AdMoai@"):-len(".symbols.json")] if "@" in path else ""
     for s in graph["symbols"]:
         if s.get("accessLevel") not in ("public", "open"):
+            continue
+        # Members the compiler synthesises or inherits (`hash(into:)`, `!=`, ...): the macOS dump
+        # skips them with --skip-synthesized-members; the iOS build has no such flag, so skip here.
+        if "::SYNTHESIZED::" in s.get("identifier", {}).get("precise", ""):
             continue
         name = ".".join(s["pathComponents"])
         if extended:

@@ -285,9 +285,40 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
 
   Scenario: The app can dispose every live form
     When the app disposes every lead form
-    Then each delegate hears disposed, pending lookups are dropped, and forms created afterwards work
+    Then every live form is disposed before the call returns, each delegate hears disposed, pending lookups are dropped, and forms created afterwards work
 
   Scenario: A tap on a failed form past its deadline expires it
     Given the form failed with a retryable error and its deadline has passed
     When the viewer taps
     Then the state is expired, nothing carries the token to the page, and the surface is torn down
+
+  Scenario: A deadline counts the time the app is in the foreground
+    Given the form waits on the page's answer and the app goes to the background for a minute
+    When the app comes back
+    Then the deadline fires after the time it had left, not at once, while the descriptor's expiry keeps running
+    And the production clock fires an action once and never fires a cancelled one
+
+  Scenario: A message the form was waiting for, refused, ends the form at once
+    Given the form waits on the page's answer
+    When the page sends that answer in a shape the SDK refuses
+    Then the form fails with bridge_error, not retryable, and no timeout follows
+
+  Scenario: A reload retry ignores the old page until the new one commits
+    Given a retry reloads the page
+    When the old page speaks before the new page commits
+    Then nothing it says is answered, and the new page is answered once it commits
+
+  Scenario: A form that is ready but never shown fails retryably and retry shows it again
+    Given the form is ready to show and its surface is not shown within 30 seconds of foreground time
+    When the app retries
+    Then the form is ready to show again without loading the page, and it is visible as soon as the surface is shown
+
+  Scenario: A form that was not shown in time and lost its page reloads on retry
+    Given the form failed for not being shown and its web content process then ended
+    When the app retries
+    Then the page is loaded again
+
+  Scenario: A never-opened form the page brought back holds a hidden-form slot
+    Given a form failed in the background and its page then recovered by itself
+    When other forms prepare
+    Then the recovered form counts against the two-form bound

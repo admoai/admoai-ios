@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 // MARK: - Contact values the app can hold
 
@@ -59,6 +62,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     private var live: [LiveController] = []
     /// At most `maxHiddenPreparedForms` forms prepared while never opened.
     let hiddenFormGate = HiddenFormGate()
+    /// The app is in the background, as far as this box has heard (UIKit platforms only).
+    private var appInBackground = false
+    #if canImport(UIKit)
+        private var lifecycleObservers: [NSObjectProtocol] = []
+    #endif
 
     init() {
         // The secure form surface is a WKWebView hosted in UIKit: a platform without both (macOS,
@@ -68,6 +76,52 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         #else
             supportsSecureFormView = false
         #endif
+        observeAppLifecycle()
+    }
+
+    private func observeAppLifecycle() {
+        #if canImport(UIKit)
+            // Forms count foreground time only: their deadlines pause while the app is away.
+            let center = NotificationCenter.default
+            lifecycleObservers = [
+                center.addObserver(
+                    forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.appDidEnterBackground() }
+                },
+                center.addObserver(
+                    forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.appWillEnterForeground() }
+                },
+            ]
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+            lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        #endif
+    }
+
+    /// Tells every live form the app went to the background.
+    @MainActor
+    func appDidEnterBackground() {
+        lock.lock()
+        appInBackground = true
+        let controllers = live.compactMap(\.controller)
+        lock.unlock()
+        controllers.forEach { $0.appDidEnterBackground() }
+    }
+
+    /// Tells every live form the app is back.
+    @MainActor
+    func appWillEnterForeground() {
+        lock.lock()
+        appInBackground = false
+        let controllers = live.compactMap(\.controller)
+        lock.unlock()
+        controllers.forEach { $0.appWillEnterForeground() }
     }
 
     /// Whether this platform can show the secure form view. Settable so tests can exercise the
@@ -135,7 +189,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         }
         live.removeAll { $0.controller == nil }
         live.append(LiveController(controller: controller))
+        let inBackground = appInBackground
         lock.unlock()
+        if inBackground {
+            controller.appDidEnterBackground()
+        }
     }
 
     /// The app switched or cleared its user: forms and lookups prepared for the old one end.
@@ -153,6 +211,15 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         let controllers = live.compactMap(\.controller)
         live.removeAll()
         return controllers
+    }
+
+    /// Disposes every live controller before it returns. Main actor only: the disposal itself is.
+    @MainActor
+    func userDidChangeNow() {
+        lock.lock()
+        let controllers = advanceGenerationLocked()
+        lock.unlock()
+        controllers.forEach { $0.dispose() }
     }
 
     /// Disposes on the main actor, outside the lock.
@@ -462,12 +529,14 @@ public extension AdMoai {
         interactiveExperienceBox.set(nil)
     }
 
-    /// Ends every Lead Generation form this SDK has live, the way a user change does: each form's
-    /// delegate hears ``LeadFormState/disposed``, its page is told and released, and a value lookup
-    /// still in flight for it is dropped. Use it when the viewer signs out or the screens that hold
-    /// the forms go away. It does not opt the app out: forms created afterwards work as usual.
+    /// Ends every Lead Generation form this SDK has live, the way a user change does: every live
+    /// form is disposed before it returns; each delegate hears ``LeadFormState/disposed``, its page
+    /// is told and released, and a value lookup still in flight for it is dropped. Use it when the
+    /// viewer signs out or the screens that hold the forms go away. It does not opt the app out:
+    /// forms created afterwards work as usual.
+    @MainActor
     func disposeAllLeadForms() {
-        interactiveExperienceBox.userDidChange()
+        interactiveExperienceBox.userDidChangeNow()
     }
 
     /// Whether this app opted in AND the platform has a secure form view.

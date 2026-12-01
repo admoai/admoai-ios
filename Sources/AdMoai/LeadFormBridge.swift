@@ -223,7 +223,7 @@ enum LeadFormErrorCode: String, CaseIterable, Equatable {
 }
 
 /// How the app shows the form; the wire value is the raw value.
-public enum FormPresentation: String, Equatable, Sendable {
+public enum LeadFormPresentation: String, Equatable, Sendable {
     case inline
     case fullScreen = "full_screen"
 }
@@ -239,7 +239,7 @@ enum RuntimeMessage: Equatable {
     case prepareFailed(code: LeadFormErrorCode, retryable: Bool)
     case fatalError(code: LeadFormErrorCode)
     case requestClose
-    case requestExternalURL(purpose: ExternalLinkPurpose, url: URL)
+    case requestExternalURL(purpose: LeadFormLinkPurpose, url: URL)
     case event(name: LeadFormEvent)
     case submitting
     case submitFailed(code: LeadFormErrorCode, retryable: Bool)
@@ -266,7 +266,7 @@ enum RuntimeMessage: Equatable {
 
 /// A message the app sends. Its description never shows the token or a value.
 enum AppMessage: Equatable, CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
-    case initialize(preparationToken: String, presentation: FormPresentation)
+    case initialize(preparationToken: String, presentation: LeadFormPresentation)
     case activate
     case prefill(values: [StandardAttributeKey: String])
     case becameVisible
@@ -417,6 +417,9 @@ enum LeadFormBridge {
         static let preparedTimeoutMs = 30000
         static let activatedTimeoutMs = 30000
         static let prefillAppliedTimeoutMs = 5000
+        /// How long a form that is ready may wait for its surface to be shown (the first
+        /// `became_visible`), in foreground time. Not a handshake clock: the page is not at fault.
+        static let visibleTimeoutMs = 30000
         /// The error code a handshake that ran out of time ends with; it is retryable.
         static let handshakeTimeoutErrorCode = "temporary_failure"
 
@@ -793,7 +796,7 @@ private extension RuntimeMessage {
         case "request_external_url":
             if case let .url(url)? = values["url"] {
                 return .requestExternalURL(
-                    purpose: ExternalLinkPurpose(rawValue: string("purpose")) ?? .privacyPolicy,
+                    purpose: LeadFormLinkPurpose(rawValue: string("purpose")) ?? .privacyPolicy,
                     url: url
                 )
             }

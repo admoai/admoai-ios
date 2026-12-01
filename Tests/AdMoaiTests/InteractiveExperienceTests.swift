@@ -334,7 +334,7 @@ struct InteractiveExperienceTests {
         #expect(try hasExtensionKey(build(sdk)) == false)
     }
 
-    // Scenario 17
+    // Scenario 15
     @Test func theSDKCanNeverSendTheRequestBodiesTheContractRefuses() throws {
         // request-malformed-shape.json: support as a string and keys as a string. The engine answers
         // 400; the SDK only ever writes a boolean and an array of names.

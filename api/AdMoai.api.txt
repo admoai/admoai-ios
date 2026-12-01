@@ -36,7 +36,7 @@ AdMoai.config  property  var config: SDKConfig { get }
 AdMoai.createRequestBuilder()  method  func createRequestBuilder() -> DecisionRequestBuilder
 AdMoai.deviceConfig  property  var deviceConfig: DeviceConfig { get }
 AdMoai.disableInteractiveExperiences()  method  func disableInteractiveExperiences()
-AdMoai.disposeAllLeadForms()  method  func disposeAllLeadForms()
+AdMoai.disposeAllLeadForms()  method  @MainActor func disposeAllLeadForms()
 AdMoai.enableDeviceCategoryCollection()  method  mutating func enableDeviceCategoryCollection()
 AdMoai.enableInteractiveExperiences(valueProvider:)  method  func enableInteractiveExperiences(valueProvider: any LeadFormValueProvider)
 AdMoai.fireAssetTap(tracking:)  method  func fireAssetTap(tracking: Tracking)
@@ -52,7 +52,7 @@ AdMoai.fireVideoEvent(tracking:key:)  method  func fireVideoEvent(tracking: Trac
 AdMoai.getHttpRequest(_:)  method  func getHttpRequest(_ request: DecisionRequest) throws -> HTTPRequest
 AdMoai.init(config:userConfig:sessionId:)  init  init(config: SDKConfig, userConfig: UserConfig? = nil, sessionId: String? = nil)
 AdMoai.interactiveExperiencesEnabled  property  var interactiveExperiencesEnabled: Bool { get }
-AdMoai.makeLeadFormController(for:presentation:)  method  @MainActor func makeLeadFormController(for experience: LeadGenerationExperience, presentation: FormPresentation) -> LeadFormController?
+AdMoai.makeLeadFormController(for:presentation:)  method  @MainActor func makeLeadFormController(for experience: LeadGenerationExperience, presentation: LeadFormPresentation) -> LeadFormController?
 AdMoai.requestAds(_:)  method  func requestAds(_ request: DecisionRequest) async throws -> APIResponse<DecisionResponse>
 AdMoai.resetAppConfig()  method  mutating func resetAppConfig()
 AdMoai.resetDeviceConfig()  method  mutating func resetDeviceConfig()
@@ -346,14 +346,6 @@ DistanceBounds.init(north:south:east:west:)  init  init(north: Double, south: Do
 DistanceBounds.north  property  let north: Double
 DistanceBounds.south  property  let south: Double
 DistanceBounds.west  property  let west: Double
-ExternalLinkPurpose  enum  enum ExternalLinkPurpose
-ExternalLinkPurpose.init(rawValue:)  init  init?(rawValue: String)
-ExternalLinkPurpose.privacyPolicy  case  case privacyPolicy
-ExternalLinkPurpose.websiteCta  case  case websiteCta
-FormPresentation  enum  enum FormPresentation
-FormPresentation.fullScreen  case  case fullScreen
-FormPresentation.init(rawValue:)  init  init?(rawValue: String)
-FormPresentation.inline  case  case inline
 Format  enum  enum Format
 Format.init(rawValue:)  init  init?(rawValue: String)
 Format.native  case  case native
@@ -400,16 +392,26 @@ LeadFormController  class  @MainActor final class LeadFormController
 LeadFormController.delegate  property  @MainActor weak var delegate: (any LeadFormControllerDelegate)?
 LeadFormController.dispose()  method  @MainActor func dispose()
 LeadFormController.formInstanceId  property  @MainActor var formInstanceId: String { get }
+LeadFormController.formView  property  @MainActor var formView: UIView { get }
+LeadFormController.formViewController  property  @MainActor var formViewController: UIViewController { get }
 LeadFormController.handleBack()  method  @MainActor func handleBack() -> Bool
 LeadFormController.open()  method  @MainActor func open()
 LeadFormController.prepare()  method  @MainActor func prepare()
-LeadFormController.presentation  property  @MainActor let presentation: FormPresentation
+LeadFormController.presentation  property  @MainActor let presentation: LeadFormPresentation
 LeadFormController.retry()  method  @MainActor func retry()
 LeadFormController.state  property  @MainActor var state: LeadFormState { get }
 LeadFormControllerDelegate  protocol  @MainActor protocol LeadFormControllerDelegate : AnyObject
 LeadFormControllerDelegate.leadFormController(_:didChange:)  method  @MainActor func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState)
-LeadFormControllerDelegate.leadFormController(_:openExternalURL:purpose:)  method  @MainActor func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose)
+LeadFormControllerDelegate.leadFormController(_:openExternalURL:purpose:)  method  @MainActor func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose)
 LeadFormControllerDelegate.leadFormControllerDidRequestClose(_:)  method  @MainActor func leadFormControllerDidRequestClose(_ controller: LeadFormController)
+LeadFormLinkPurpose  enum  enum LeadFormLinkPurpose
+LeadFormLinkPurpose.init(rawValue:)  init  init?(rawValue: String)
+LeadFormLinkPurpose.privacyPolicy  case  case privacyPolicy
+LeadFormLinkPurpose.websiteCta  case  case websiteCta
+LeadFormPresentation  enum  enum LeadFormPresentation
+LeadFormPresentation.fullScreen  case  case fullScreen
+LeadFormPresentation.init(rawValue:)  init  init?(rawValue: String)
+LeadFormPresentation.inline  case  case inline
 LeadFormState  enum  enum LeadFormState
 LeadFormState.activating  case  case activating
 LeadFormState.disposed  case  case disposed

@@ -300,5 +300,163 @@ import Testing
             let http = URL(string: "HTTP://forms.example.com/x?Q=1")
             #expect(!SecureFormWebView.allowsNavigation(to: http, method: "GET", inMainFrame: true, expected: http))
         }
+
+        // MARK: A second load of the launch address, and the denials
+
+        /// Serves the form's page for a test scheme: a page that, like the hosted form, drops the
+        /// fragment from its address with `history.replaceState`, then posts a token that differs on
+        /// every document it builds.
+        @MainActor
+        private final class TokenPageHandler: NSObject, WKURLSchemeHandler {
+            private(set) var requests = 0
+
+            func webView(_ webView: WKWebView, start urlSchemeTask: any WKURLSchemeTask) {
+                requests += 1
+                let page = """
+                <html><body><script>
+                history.replaceState(null, '', location.pathname + location.search);
+                window.AdmoaiBridge.postMessage('token-' + Math.random());
+                </script></body></html>
+                """
+                let url = urlSchemeTask.request.url ?? URL(string: "about:blank")!
+                urlSchemeTask.didReceive(URLResponse(
+                    url: url, mimeType: "text/html", expectedContentLength: -1, textEncodingName: "utf-8"
+                ))
+                urlSchemeTask.didReceive(Data(page.utf8))
+                urlSchemeTask.didFinish()
+            }
+
+            func webView(_ webView: WKWebView, stop urlSchemeTask: any WKURLSchemeTask) {}
+        }
+
+        @MainActor
+        private final class Collected {
+            var messages: [String] = []
+            var commits = 0
+        }
+
+        // Scenario 13
+        @Test func aSecondLoadOfTheLaunchAddressAfterACommitBuildsANewDocument() async throws {
+            let handler = TokenPageHandler()
+            let launch = try #require(URL(string: "admoaitest://forms.test/launch?x=1#instanceId=a&channel=b"))
+            let surface = SecureFormWebView(
+                launchURL: launch,
+                logger: Logger(subsystem: "test", category: "SecureFormWebViewTests"),
+                allowedSchemeForTesting: "admoaitest",
+                schemeHandlerForTesting: handler
+            )
+            let collected = Collected()
+            surface.onMessage = { collected.messages.append($0) }
+            surface.onCommit = { collected.commits += 1 }
+            surface.load(launch)
+            await Self.wait { collected.messages.count == 1 }
+            #expect(collected.messages.count == 1)
+            // The page has stripped its fragment; the retry loads the very same address again.
+            surface.load(launch)
+            await Self.wait { collected.messages.count == 2 }
+            let reloaded = {
+                #expect(collected.messages.count == 2, "the second load reloaded the page instead of staying put")
+                #expect(Set(collected.messages).count == 2, "a new document, so a new token")
+                #expect(collected.commits == 2)
+                #expect(handler.requests == 2)
+            }
+            #if os(iOS)
+                // The platform the SDK ships on: WebKit builds a new document.
+                reloaded()
+            #else
+                // The macOS test host's WebKit treats this load as a same-document fragment navigation
+                // (the page's history.replaceState left its address without the fragment): nothing is
+                // requested or committed. It is not the platform the SDK ships on, so the difference is
+                // recorded, and the day macOS reloads too this turns into a failure to delete.
+                withKnownIssue("macOS WebKit does not reload a page that stripped its fragment", reloaded)
+            #endif
+            #expect(surface.cancelledNavigationCount == 0)
+            #expect(surface.refusedMessageCount == 0)
+            let commitsBeforeTeardown = collected.commits
+            surface.teardown()
+            await Self.settle(0.3)
+            #expect(
+                collected.commits == commitsBeforeTeardown,
+                "the blank document of a torn-down surface is not a commit"
+            )
+        }
+
+        // Scenario 14
+        @Test func theSurfaceTurnsLinkPreviewsOff() {
+            let h = Harness()
+            #expect(h.surface.webView.allowsLinkPreview == false)
+        }
+
+        // Scenario 14
+        @Test func aPageCannotOpenAScriptDialogAndGetsTheRefusingAnswer() async {
+            let h = Harness()
+            await h.load("")
+            #expect(await h.evaluate("confirm('really?')") as? Bool == false)
+            #expect(await h.evaluate("prompt('name?', 'x') === null") as? Bool == true)
+            // An alert is answered at once: the script goes on instead of waiting for a button.
+            #expect(await h.evaluate("alert('hi'); 'went on'") as? String == "went on")
+        }
+
+        // Scenario 14
+        @Test func theSurfaceHandlesCameraAndMicrophoneRequestsItself() {
+            // A real getUserMedia needs a device and an operating-system permission, and WebKit's
+            // origin and frame objects cannot be built in a test, so what is proved is that the surface
+            // is the web view's UI delegate and implements the media-capture decision (it answers
+            // `.deny`; there is no other answer in its body).
+            let h = Harness()
+            #expect(h.surface.webView.uiDelegate === h.surface)
+            #expect(h.surface.responds(to: NSSelectorFromString(
+                "webView:requestMediaCapturePermissionForOrigin:initiatedByFrame:type:decisionHandler:"
+            )))
+        }
+
+        // Scenario 14
+        @Test func aPageThatAsksForItsLocationIsRefusedWithoutAPrompt() async {
+            let h = Harness()
+            await h.load("")
+            let outcome = try? await h.surface.webView.callAsyncJavaScript(
+                """
+                return await new Promise(function (resolve) {
+                  navigator.geolocation.getCurrentPosition(
+                    function () { resolve('granted'); },
+                    function (error) { resolve(error.code + ':' + (error.code === error.PERMISSION_DENIED)); }
+                  );
+                });
+                """,
+                arguments: [:], in: nil, contentWorld: .page
+            )
+            #expect(outcome as? String == "1:true")
+            let watchSurvives = try? await h.surface.webView.callAsyncJavaScript(
+                """
+                return await new Promise(function (resolve) {
+                  navigator.geolocation.watchPosition(
+                    function () { resolve('granted'); }, function (error) { resolve(error.code); }
+                  );
+                });
+                """,
+                arguments: [:], in: nil, contentWorld: .page
+            )
+            #expect(watchSurvives as? Int == 1)
+            // Frozen the way AdmoaiBridge is: the page cannot put its own back.
+            #expect(await h.evaluate("""
+            (function () {
+              try { navigator.geolocation = { getCurrentPosition: function () {} }; } catch (e) {}
+              return Object.isFrozen(navigator.geolocation)
+                && Object.getOwnPropertyDescriptor(navigator, 'geolocation').configurable === false;
+            })()
+            """) as? Bool == true)
+        }
+
+        // Scenario 14
+        @Test func aLongPressOnALinkOrImageOffersNoCallout() async {
+            let h = Harness()
+            await h.load("<a id='a' href='https://forms.example.invalid/privacy'>privacy</a><img id='i'>")
+            let styled = await h.evaluate("""
+            Array.from(document.querySelectorAll('style')).some(function (style) {
+              return style.textContent.indexOf('-webkit-touch-callout: none') >= 0;
+            })
+            """)
+            #expect(styled as? Bool == true)
+        }
     }
 #endif

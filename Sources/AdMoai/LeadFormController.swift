@@ -39,7 +39,7 @@ public enum LeadFormState: Equatable {
 }
 
 /// Why the form asks the app to open a web address.
-public enum ExternalLinkPurpose: String, Equatable, Sendable {
+public enum LeadFormLinkPurpose: String, Equatable, Sendable {
     /// The form's privacy policy, available any time the form is shown.
     case privacyPolicy = "privacy_policy"
     /// The advertiser's website, offered only after the form was submitted.
@@ -57,7 +57,7 @@ public protocol LeadFormControllerDelegate: AnyObject {
     ///
     /// Required: a form that cannot hand its links over cannot show the viewer the privacy policy,
     /// and the advertiser's website link would count as clicked without opening.
-    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose)
+    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose)
 }
 
 // MARK: - Transport seam
@@ -87,6 +87,9 @@ protocol LeadFormTransport: AnyObject {
     var onMessage: ((String) -> Void)? { get set }
     /// The page could not be loaded, or its renderer was lost.
     var onLoadFailed: ((LeadFormLoadFailure) -> Void)? { get set }
+    /// The main frame of the load the SDK started committed (its page is now the one on screen).
+    /// Never called for the blank document a torn-down surface loads.
+    var onCommit: (() -> Void)? { get set }
     func load(_ url: URL)
     func send(_ message: String)
     func teardown()
@@ -152,7 +155,7 @@ final class TaskLeadFormScheduler: LeadFormScheduler {
 public final class LeadFormController {
     public weak var delegate: LeadFormControllerDelegate?
     public private(set) var state: LeadFormState = .idle
-    public let presentation: FormPresentation
+    public let presentation: LeadFormPresentation
     /// The form instance this controller drives (`formInstanceId` of the descriptor it was created
     /// for). Not a secret; use it to correlate your own logs.
     public var formInstanceId: String {
@@ -194,13 +197,23 @@ public final class LeadFormController {
     private var prefillStarted = false
     private var isDisposed = false
     /// The handshake step the page is being waited on for, and its clock. Only one runs at a time.
-    private var handshake: (deadline: LeadFormBridge.HandshakeDeadline, timer: LeadFormCancellable)?
+    private var handshake: (deadline: LeadFormBridge.HandshakeDeadline, clock: PausableClock)?
+    /// How long the form may stay `readyToShow` before its surface is first shown, in foreground time.
+    private var visibleClock: PausableClock?
+    /// The app is in the background: foreground-only clocks are paused.
+    private var appInBackground = false
+    /// A retry that reloads the page started, and its new main frame has not committed yet: whatever
+    /// the old page still says is ignored.
+    private var awaitingCommit = false
+    private var loggedSilencedMessage = false
+    /// The failure was the surface not being shown in time, with the page alive: retry re-shows it.
+    private var retryShowsInPlace = false
     /// A `website_cta` link was handed to the delegate: only then can its click count.
     private var websiteLinkHandedOver = false
 
     init(
         experience: LeadGenerationExperience,
-        presentation: FormPresentation,
+        presentation: LeadFormPresentation,
         transport: LeadFormTransport,
         logger: Logger,
         now: @escaping () -> Date = Date.init,
@@ -225,6 +238,7 @@ public final class LeadFormController {
         channel = Self.mintChannel()
         transport.onMessage = { [weak self] text in self?.receive(text) }
         transport.onLoadFailed = { [weak self] in self?.loadFailed($0) }
+        transport.onCommit = { [weak self] in self?.pageCommitted() }
         optIn.register(self, generation: generation)
     }
 
@@ -236,6 +250,7 @@ public final class LeadFormController {
         Task { @MainActor in
             transport.onMessage = nil
             transport.onLoadFailed = nil
+            transport.onCommit = nil
             transport.teardown()
             gate.slotMayHaveFreed()
         }
@@ -268,6 +283,10 @@ public final class LeadFormController {
             return
         }
         guard !isDisposed, state == .idle else {
+            // A form the page brought back to `prepared` while it waited for a slot now holds one.
+            if !isDisposed, !openRequested, state == .prepared {
+                return
+            }
             optIn.hiddenFormGate.release(self)
             return
         }
@@ -339,8 +358,18 @@ public final class LeadFormController {
             // tied to the old page goes, so the new one establishes its own readiness.
             retryIsReload = false
             resetPageScopedState()
+            awaitingCommit = true
+            loggedSilencedMessage = false
             set(.preparing)
             loadPage()
+        } else if retryShowsInPlace {
+            // The page is alive and already activated; only the surface was never shown. Show it
+            // again without loading anything.
+            retryShowsInPlace = false
+            set(.readyToShow)
+            if surfaceVisible {
+                showIfReady()
+            }
         } else if retryIsActivation {
             retryIsActivation = false
             sendActivate()
@@ -358,7 +387,13 @@ public final class LeadFormController {
         activated = false
         prefillStarted = false
         retryIsActivation = false
+        retryShowsInPlace = false
         pageThinksVisible = false
+    }
+
+    /// The main frame of the load the SDK started committed: the old page is gone.
+    private func pageCommitted() {
+        awaitingCommit = false
     }
 
     /// Whether the descriptor's authorization has lapsed. The deadline is read off a monotonic
@@ -385,30 +420,93 @@ public final class LeadFormController {
     private func tearDownTransport() {
         transport.onMessage = nil
         transport.onLoadFailed = nil
+        transport.onCommit = nil
         transport.teardown()
     }
 
-    // MARK: Handshake clocks
+    // MARK: Clocks
+
+    /// A deadline that counts foreground time only: it stops when the app goes to the background and
+    /// resumes with the time that was left. The time left is worked out on the monotonic clock.
+    private struct PausableClock {
+        var timer: LeadFormCancellable?
+        var remainingMs: Int
+        var startedNs: UInt64
+        let fire: @MainActor () -> Void
+    }
+
+    private func startPausable(timeoutMs: Int, fire: @escaping @MainActor () -> Void) -> PausableClock {
+        var clock = PausableClock(timer: nil, remainingMs: timeoutMs, startedNs: monotonicNowNs(), fire: fire)
+        if !appInBackground {
+            clock.timer = scheduler.schedule(afterMs: timeoutMs, fire)
+        }
+        return clock
+    }
+
+    private func pause(_ clock: inout PausableClock) {
+        guard let timer = clock.timer else { return }
+        timer.cancel()
+        let elapsedMs = Int(min(monotonicNowNs() &- clock.startedNs, UInt64(Int.max)) / 1_000_000)
+        clock.remainingMs = max(clock.remainingMs - elapsedMs, 0)
+        clock.timer = nil
+    }
+
+    private func resume(_ clock: inout PausableClock) {
+        guard clock.timer == nil else { return }
+        clock.startedNs = monotonicNowNs()
+        clock.timer = scheduler.schedule(afterMs: clock.remainingMs, clock.fire)
+    }
+
+    /// The app went to the background: the handshake and visible clocks stop where they are. The
+    /// descriptor's expiry does not pause.
+    func appDidEnterBackground() {
+        guard !isDisposed, !appInBackground else { return }
+        appInBackground = true
+        if var running = handshake {
+            pause(&running.clock)
+            handshake = running
+        }
+        if var running = visibleClock {
+            pause(&running)
+            visibleClock = running
+        }
+    }
+
+    /// The app is back: the clocks run again with the time they had left.
+    func appWillEnterForeground() {
+        guard !isDisposed, appInBackground else { return }
+        appInBackground = false
+        if var running = handshake {
+            resume(&running.clock)
+            handshake = running
+        }
+        if var running = visibleClock {
+            resume(&running)
+            visibleClock = running
+        }
+    }
 
     /// Starts the clock for `step`, replacing any other: the handshake waits on one answer at a time.
     private func startClock(_ deadline: LeadFormBridge.HandshakeDeadline) {
-        handshake?.timer.cancel()
-        let timer = scheduler.schedule(afterMs: deadline.timeoutMs) { [weak self] in
+        handshake?.clock.timer?.cancel()
+        let clock = startPausable(timeoutMs: deadline.timeoutMs) { [weak self] in
             self?.handshakeExpired(deadline)
         }
-        handshake = (deadline, timer)
+        handshake = (deadline, clock)
     }
 
     /// Stops the running clock when the page's answer `wireType` is one that ends it.
     private func stopClock(onAnswer wireType: String) {
         guard let current = handshake, current.deadline.endsOn.contains(wireType) else { return }
-        current.timer.cancel()
+        current.clock.timer?.cancel()
         handshake = nil
     }
 
     private func stopClocks() {
-        handshake?.timer.cancel()
+        handshake?.clock.timer?.cancel()
         handshake = nil
+        visibleClock?.timer?.cancel()
+        visibleClock = nil
     }
 
     /// The page did not answer in time: the form failed, and `retry()` loads the page again.
@@ -418,6 +516,28 @@ public final class LeadFormController {
         logger.warning("Lead form page missed the \(deadline.key, privacy: .public) deadline")
         retryIsReload = true
         retryIsActivation = false
+        set(.failed(
+            errorCode: LeadFormBridge.Limits.handshakeTimeoutErrorCode,
+            retryable: LeadFormBridge.Limits.handshakeOutcomeRetryable
+        ))
+    }
+
+    private func startVisibleClock() {
+        visibleClock?.timer?.cancel()
+        visibleClock = startPausable(timeoutMs: LeadFormBridge.Limits.visibleTimeoutMs) { [weak self] in
+            self?.visibleExpired()
+        }
+    }
+
+    /// The surface was not shown in time: the form failed retryably, and `retry()` shows it again
+    /// (the page is alive; nothing is reloaded unless its renderer is lost meanwhile).
+    private func visibleExpired() {
+        guard !isDisposed, state == .readyToShow, visibleClock != nil else { return }
+        visibleClock = nil
+        logger.warning("Lead form was ready but its surface was not shown in time")
+        retryIsReload = false
+        retryIsActivation = false
+        retryShowsInPlace = true
         set(.failed(
             errorCode: LeadFormBridge.Limits.handshakeTimeoutErrorCode,
             retryable: LeadFormBridge.Limits.handshakeOutcomeRetryable
@@ -502,6 +622,8 @@ public final class LeadFormController {
     /// hides the surface from that callback produces a `became_hidden` the page can accept.
     private func showIfReady() {
         guard state == .readyToShow else { return }
+        visibleClock?.timer?.cancel()
+        visibleClock = nil
         hasBeenVisible = true
         pageThinksVisible = true
         send(.becameVisible)
@@ -513,6 +635,14 @@ public final class LeadFormController {
 
     private func receive(_ text: String) {
         guard !isDisposed else { return }
+        guard !awaitingCommit else {
+            // A reload retry is loading: this is the old page, which must not steer the new one.
+            if !loggedSilencedMessage {
+                loggedSilencedMessage = true
+                logger.debug("Lead form ignores messages until the reloaded page commits")
+            }
+            return
+        }
         let result = LeadFormBridge.validateIncoming(
             text,
             expected: experience.formInstanceId,
@@ -526,7 +656,12 @@ public final class LeadFormController {
             // A page that speaks a bridge version this SDK does not, or whose first word is not a
             // valid `bridge_ready`: it can never complete the handshake, and the form is unavailable.
             // Nothing was sent, so the token never left.
-            if rejection.isUnsupportedBridgeVersion || refusedFirstBridgeReady(text), !isFinished {
+            // The same goes for a refused message of the type the running clock waits for: nothing
+            // else will answer it, so waiting out the clock would only invite a retry that meets
+            // the same refusal.
+            if rejection.isUnsupportedBridgeVersion || refusedFirstBridgeReady(text) || refusedAwaitedMessage(text),
+               !isFinished
+            {
                 set(.failed(errorCode: "bridge_error", retryable: false))
             }
         case let .success(message):
@@ -548,6 +683,14 @@ public final class LeadFormController {
         return envelope.type == "bridge_ready"
     }
 
+    /// Whether `text` claims to be the answer the running handshake clock waits for. Only the
+    /// message's type is read; nothing of it is logged.
+    private func refusedAwaitedMessage(_ text: String) -> Bool {
+        guard let awaited = handshake?.deadline.endsOn,
+              case let .success(envelope) = BridgeEnvelope.decode(text) else { return false }
+        return awaited.contains(envelope.type)
+    }
+
     /// The page failed to load, was blocked, or lost its renderer. Only the entry page counts: once
     /// the bridge is up, a load error is not the form failing to load. A lost renderer after
     /// activation is final (the answers typed so far are gone); before, loading again is safe.
@@ -563,6 +706,7 @@ public final class LeadFormController {
             if case .failed(_, retryable: true) = state {
                 // A retryable failure from the page: its renderer is gone too, so retry must reload.
                 retryIsReload = true
+                retryShowsInPlace = false
             } else if activated {
                 set(.failed(errorCode: "renderer_gone", retryable: false))
             } else if [.preparing, .prepared, .activating].contains(state) {
@@ -597,8 +741,13 @@ public final class LeadFormController {
             handleBridgeReady()
         case .prepared:
             if case .failed(_, retryable: true) = state {
-                // The page recovered by itself (its own "Try again"): carry on from where it is.
+                // The page recovered by itself (its own "Try again"): carry on from where it is. A
+                // form never opened is hidden prewarm again, so it takes a hidden slot (it waits in
+                // the queue when none is free).
                 resumeAfterPageRecovered()
+                if !openRequested {
+                    _ = optIn.hiddenFormGate.acquire(self)
+                }
             } else {
                 guard state == .preparing else { return }
             }
@@ -706,6 +855,7 @@ public final class LeadFormController {
     private func resumeAfterPageRecovered() {
         retryIsReload = false
         retryIsActivation = false
+        retryShowsInPlace = false
         retryQueued = false
     }
 
@@ -790,6 +940,11 @@ public final class LeadFormController {
             optIn.hiddenFormGate.release(self)
         case .submitted:
             stopClocks()
+        case .readyToShow:
+            // Ready, and nobody has shown the surface yet: the page waits for `became_visible`.
+            if !surfaceVisible, !hasBeenVisible {
+                startVisibleClock()
+            }
         default:
             break
         }
@@ -821,7 +976,7 @@ public extension AdMoai {
     /// (``enableInteractiveExperiences(valueProvider:)``) or the platform has no secure form view.
     func makeLeadFormController(
         for experience: LeadGenerationExperience,
-        presentation: FormPresentation
+        presentation: LeadFormPresentation
     ) -> LeadFormController? {
         guard interactiveExperienceBox.isEnabled else { return nil }
         // The id travels in the launch address and in every bridge message: one the contract would
