@@ -372,27 +372,34 @@ struct DocumentedAPITests {
 
     // MARK: - Lead Generation forms
 
-    // Scenario: README "Lead Generation forms" / "Opt in" — both providers, opt-in, opt-out,
-    // re-opt-in for a new user
+    // Scenario: README "Lead Generation forms" / "Step 1": opt in, user change, opt out, dispose all
     @Test
+    @MainActor
     func testLeadGenerationOptInSurfaceExists() {
         var sdk = AdMoai(config: docConfig())
         #expect(!sdk.interactiveExperiencesEnabled)
 
-        let boltShift = BoltShiftProfileValues()
-        #expect(boltShift.availableKeys == [.fullName, .email, .phone])
-        sdk.enableInteractiveExperiences(valueProvider: boltShift)
+        let profile = ConsentAwareValues(profile: [.fullName: "Alex Rider", .email: "alex@example.com"], viewerConsented: true)
+        #expect(profile.availableKeys == [.fullName, .email])
+        sdk.enableInteractiveExperiences(valueProvider: profile)
+        #if canImport(UIKit)
+            #expect(sdk.interactiveExperiencesEnabled)
+        #else
+            #expect(!sdk.interactiveExperiencesEnabled) // macOS has no secure form view
+        #endif
 
         // A new signed-in user: a new provider, or opt out on logout.
         sdk.enableInteractiveExperiences(valueProvider: NoPrefillProvider())
         #expect(NoPrefillProvider().availableKeys.isEmpty)
         sdk.setUserConfig(id: "user_456")
+        sdk.disposeAllLeadForms()
+        sdk.clearUserConfig()
         sdk.disableInteractiveExperiences()
         #expect(!sdk.interactiveExperiencesEnabled)
     }
 
-    // Scenario: README "Lead Generation forms" / "Reading the creative" — the switch over
-    // `interactiveExperience` and the no-opt-in controller path
+    // Scenario: README "Lead Generation forms" / "Step 2": the switch over `interactiveExperience`
+    // and the no-opt-in controller path
     @Test
     @MainActor
     func testLeadGenerationReadingSurfaceExists() throws {
@@ -418,19 +425,17 @@ struct DocumentedAPITests {
     }
 
     #if canImport(UIKit) && canImport(SafariServices)
-        // Scenario: README "Lead Generation forms" / "Showing the form" and "Delegate" — the
-        // documented host compiles; it is never run, so no form is opened.
+        // Scenario: README "Lead Generation forms" / "Quick start": the documented host compiles
+        // and is built; its request and tap are never run, so no form is opened.
         @Test
         @MainActor
-        func testLeadGenerationHostSurfaceExists() throws {
-            let sdk = AdMoai(config: docConfig())
-            let host = try LeadCreativeHost(
-                creative: docCreative(journey: nil),
-                sdk: sdk,
-                container: UIView(),
-                presenter: UIViewController()
-            )
-            _ = host.creativeTapped
+        func testLeadGenerationQuickStartSurfaceExists() {
+            let host = LeadFormHost(presenter: UIViewController(), container: UIView())
+            host.creativeTapped() // no creative yet: returns at once
+            host.userSignedIn(id: "user_456", values: ConsentAwareValues(profile: [.email: "a@b.c"], viewerConsented: true))
+            host.userSignedOut()
+            #expect(!backPressed(controller: nil))
+            _ = host.loadAd(fullScreen:)
         }
     #endif
 }
@@ -456,121 +461,200 @@ private func docCreative(journey: String?) throws -> Creative {
     return try JSONDecoder().decode(Creative.self, from: Data(json.utf8))
 }
 
-// Scenario: README "Lead Generation forms" — the providers exactly as documented.
-final class BoltShiftProfileValues: LeadFormValueProvider {
-    private let profile: [StandardAttributeKey: String] = [
-        .fullName: "Alex Rider",
-        .email: "alex@example.com",
-        .phone: "+1 555 0100",
-    ]
-
-    var availableKeys: Set<StandardAttributeKey> {
-        Set(profile.keys)
-    }
-
-    func value(for key: StandardAttributeKey) async -> String? {
-        profile[key]
-    }
-}
-
+// Scenario: README "Lead Generation forms" / "Step 1" and "Step 2": the opt-in calls, the user change,
+// and the provider that answers from memory, as documented.
 final class NoPrefillProvider: LeadFormValueProvider {
     var availableKeys: Set<StandardAttributeKey> {
         []
     }
 }
 
+// Scenario: README "Lead Generation forms" / "Step 5": a provider that honors the viewer's consent.
+final class ConsentAwareValues: LeadFormValueProvider {
+    private let profile: [StandardAttributeKey: String]
+    private let viewerConsented: Bool
+
+    init(profile: [StandardAttributeKey: String], viewerConsented: Bool) {
+        self.profile = profile
+        self.viewerConsented = viewerConsented
+    }
+
+    var availableKeys: Set<StandardAttributeKey> {
+        viewerConsented ? Set(profile.keys) : []
+    }
+
+    func value(for key: StandardAttributeKey) async -> String? {
+        viewerConsented ? profile[key] : nil
+    }
+}
+
 #if canImport(UIKit) && canImport(SafariServices)
-    // Scenario: README "Lead Generation forms" — the host, tap handling and delegate as documented.
+    // Scenario: README "Lead Generation forms" / "Quick start": the listing as in the README, without
+    // its three import lines (this file already imports AdMoai, SafariServices and UIKit).
+    /// The viewer's profile, held in memory. The SDK reads `availableKeys` on every ad request.
+    final class ProfileValues: LeadFormValueProvider {
+        private let profile: [StandardAttributeKey: String] = [
+            .fullName: "Alex Rider",
+            .email: "alex@example.com",
+        ]
+
+        var availableKeys: Set<StandardAttributeKey> {
+            Set(profile.keys)
+        }
+
+        /// Called off the main thread, after a tap: do not touch UIKit here.
+        func value(for key: StandardAttributeKey) async -> String? {
+            profile[key]
+        }
+    }
+
     @MainActor
-    final class LeadCreativeHost: LeadFormControllerDelegate {
-        private var controller: LeadFormController?
-        private let creative: Creative
-        private let sdk: AdMoai
-        private let container: UIView
+    final class LeadFormHost: LeadFormControllerDelegate {
+        private var sdk: AdMoai                          // a var: setUserConfig mutates it
+        private let container: UIView                    // you own its size, scrolling and keyboard insets
         private weak var presenter: UIViewController?
-        private var shownForm: UIView?
+        private var creative: Creative?
+        private var controller: LeadFormController?
+        private var inlineForm: UIView?
         private var presentedForm: UIViewController?
 
-        init(creative: Creative, sdk: AdMoai, container: UIView, presenter: UIViewController) {
-            self.creative = creative
+        init(presenter: UIViewController, container: UIView) {
+            var sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
+            sdk.setUserConfig(id: "user_123")
+            sdk.enableInteractiveExperiences(valueProvider: ProfileValues())
             self.sdk = sdk
-            self.container = container
             self.presenter = presenter
+            self.container = container
         }
 
-        func prepare(for experience: LeadGenerationExperience, fullScreen: Bool = false) {
-            let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
-            guard let controller = sdk.makeLeadFormController(for: experience, presentation: presentation) else {
-                return
+        // MARK: Request and render
+
+        func loadAd(fullScreen: Bool) async throws {
+            let request = sdk.createRequestBuilder()
+                .addPlacement(key: "home", format: .native)
+                .build()
+            let response = try await sdk.requestAds(request)
+            guard let creative = response.body.data?.first?.creatives?.first else { return }
+
+            switch creative.interactiveExperience {
+            case nil:
+                render(creative)                         // an ordinary creative
+            case .unsupported?:
+                return                                   // do not show it: a tap would open nothing
+            case let .leadGeneration(experience)?:
+                let presentation: FormPresentation = fullScreen ? .fullScreen : .inline
+                guard let controller = sdk.makeLeadFormController(for: experience, presentation: presentation) else {
+                    return                               // not opted in, or no secure form view: do not show it
+                }
+                controller.delegate = self
+                self.controller = controller
+                self.creative = creative
+                render(creative)
+                sdk.fireImpression(tracking: creative.tracking)
+                controller.prepare()                     // optional: warms the form while the creative is on screen
             }
-            controller.delegate = self
-            self.controller = controller
-            controller.prepare()
         }
+
+        // MARK: The tap
 
         func creativeTapped() {
-            guard let controller else { return }
-            sdk.fireClick(tracking: creative.tracking)
-            controller.open()
-            guard self.controller === controller, controller.state != .expired else { return }
+            guard let controller, let creative, inlineForm == nil, presentedForm == nil else { return }
+            showLoading(true)                            // until the delegate reports .visible
+            controller.open()                            // first: it can end the form at once
+
+            switch controller.state {
+            case .expired, .disposed, .failed(_, retryable: false):
+                closeForm(controller)                    // no click: there is no form to show
+                return
+            default:
+                break
+            }
+
+            sdk.fireClick(tracking: creative.tracking)   // once; the SDK fires no second click
             switch controller.presentation {
             case .inline:
                 let form = controller.formView
                 form.frame = container.bounds
                 container.addSubview(form)
-                shownForm = form
+                inlineForm = form
             case .fullScreen:
-                let form = controller.formViewController
+                let form = controller.formViewController   // cached: the same one every time
                 presenter?.present(form, animated: true)
                 presentedForm = form
             }
         }
 
+        // MARK: The viewer changes
+
+        func userSignedIn(id: String, values: LeadFormValueProvider) {
+            sdk.setUserConfig(id: id)                    // a new id disposes every live form
+            sdk.enableInteractiveExperiences(valueProvider: values)
+        }
+
+        func userSignedOut() {
+            sdk.clearUserConfig()
+            sdk.disableInteractiveExperiences()
+        }
+
+        // MARK: LeadFormControllerDelegate
+
         func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
             switch state {
             case .visible:
-                break
+                showLoading(false)
             case .failed(_, retryable: true):
-                controller.retry()
+                showLoading(false)
+                if inlineForm != nil || presentedForm != nil {
+                    offerRetry { controller.retry() }  // on screen; before a tap, the tap itself retries
+                }
             case .failed(_, retryable: false), .expired:
                 closeForm(controller)
-            case let .submitted(leadId, submittedAt):
-                _ = (leadId, submittedAt)
-            case .disposed:
+            case .disposed:                              // closed by you or by the SDK
                 removeForm(controller)
             default:
-                break
+                break                                    // idle ... readyToShow, submitting, submitted
             }
         }
 
         func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-            closeForm(controller)
+            closeForm(controller)                        // the form's Close or "Not now"
         }
 
-        func leadFormController(_: LeadFormController, openExternalURL url: URL, purpose _: LeadFormLinkPurpose) {
+        func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: ExternalLinkPurpose) {
+            // Never inside the form. A full-screen form is on screen: present the link from it.
             (presentedForm ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
         }
 
-        // README "Good to know": Back.
-        func backTapped() {
-            if controller?.handleBack() == true {
-                return
-            }
-        }
+        // MARK: Closing
 
         private func closeForm(_ controller: LeadFormController) {
-            controller.dispose()
+            controller.dispose()                         // reports .disposed, which removes the form
         }
 
         private func removeForm(_ controller: LeadFormController) {
-            shownForm?.removeFromSuperview()
+            inlineForm?.removeFromSuperview()
             presentedForm?.dismiss(animated: true)
-            shownForm = nil
+            inlineForm = nil
             presentedForm = nil
+            showLoading(false)
             if self.controller === controller {
                 self.controller = nil
+                hideCreative()                           // or request a new ad
             }
         }
+
+        // MARK: Your app's own UI (stubs)
+
+        private func render(_ creative: Creative) {}
+        private func hideCreative() {}
+        private func showLoading(_ on: Bool) {}
+        private func offerRetry(_ retry: @escaping () -> Void) {}
+    }
+
+    // Scenario: README "Lead Generation forms" / "Step 7": your own back control.
+    @MainActor
+    func backPressed(controller: LeadFormController?) -> Bool {
+        controller?.handleBack() == true
     }
 #endif
 
