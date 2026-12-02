@@ -16,7 +16,8 @@ The AdMoai iOS SDK is a lightweight wrapper around the Decision Engine API, enab
 - **Admoai standard formats** – Native Display, Carousel, Tap-to-expand, Branded Assets, Standard Video
   and Sponsored Pin Locations, plus templates based on a standard. Read
   [Admoai standard formats](#admoai-standard-formats): the SDK draws none of them, and it never
-  fires a beacon on its own
+  fires a beacon on its own (one exception: the form of a
+  [Lead Generation](#lead-generation-forms) ad fires its own events)
 - **Video Ads** – JSON, VAST Tag, and VAST XML delivery methods
 - **Journey Ads** – Single-advertiser experiences spanning a session. Read
   [Journey Ads](#journey-ads) before integrating: it is the one feature that
@@ -363,7 +364,9 @@ sdk.fireVideoEvent(tracking: creative.tracking, key: "skip")            // on sk
 sdk.fireCustomEvent(tracking: creative.tracking, key: "companionOpened")
 ```
 
-The SDK never fires anything on its own — every beacon above fires only when you call it.
+The SDK never fires anything on its own — every beacon above fires only when you call it. The one exception is
+the form of a [Lead Generation](#lead-generation-forms) ad: the SDK fires its form open, form start and Website
+click events from the URLs the form's activation lists.
 
 ### 6. Clean Up on Logout
 
@@ -382,7 +385,7 @@ sdk.clearAppConfig()
 | Parameter | Type | Default | Description |
 |-----------|------|---------|-------------|
 | `baseUrl` | String | Required | Decision Engine API endpoint |
-| `apiVersion` | String? | `nil` | Engine API version. `"2025-11-01"` gates Journey Ads, video ads, POI / destination targeting, mid-flight campaign changes, Open Measurement and the format filter |
+| `apiVersion` | String? | `nil` | Engine API version. `"2025-11-01"` gates Journey Ads, video ads, POI / destination targeting, mid-flight campaign changes, Open Measurement, the format filter and Lead Generation forms (the response's `interactiveExperience`) |
 | `defaultLanguage` | String? | `nil` | Default language for requests |
 | `logger` | Logger | SDK default | Custom logger instance |
 | `sessionConfiguration` | URLSessionConfiguration | SDK default | Custom URL session configuration |
@@ -962,7 +965,9 @@ git checkout sample-app-archive -- Examples/Demo
 
 **The SDK never fires a beacon automatically.** Every tracking call below happens only when your
 app makes it — the SDK has no view lifecycle hooks, no visibility detection, and no player
-integration. Firing at the right moment is the publisher's responsibility.
+integration. Firing at the right moment is the publisher's responsibility. The one exception is the form
+of a [Lead Generation](#lead-generation-forms) ad: the SDK fires its form open, form start and Website
+click events itself, from the URLs the form's activation lists. Its impression and click stay yours.
 
 All tracking methods are **fire-and-forget**: they return `Void`, dispatch on the SDK's own
 session, and never throw into the caller. Failures are logged, not surfaced — so there is no
@@ -1163,7 +1168,7 @@ author-controlled. For a typed value read `creative.metadata?.skipOffsetSeconds`
 
 ## Admoai standard formats
 
-Admoai defines six standard ad formats. Each has a fixed set of content keys and a fixed set of
+Admoai defines seven standard ad formats. Each has a fixed set of content keys and a fixed set of
 tracking events. The decision response tells your app what to show; your app draws it and reports
 what the user did. **The SDK draws none of them**: it decodes the response and gives you the
 tracking helpers.
@@ -1176,6 +1181,7 @@ tracking helpers.
 | Branded Assets | `branded_assets` | A transparent branded image, for example a vehicle marker on a map. | [Branded Assets](#branded-assets) |
 | Standard Video | `standard_video` | A video with a poster image and playback tracking. | [Standard Video](#standard-video) |
 | Sponsored Pin Locations | `sponsored_pin_location` | An advertiser's real places, shown as pins on your map. | [Sponsored Pin Locations](#sponsored-pin-locations) |
+| Lead Generation | `lead_generation` | An image, a headline, supporting text and a call to action; a tap opens Admoai's hosted form inside your app. | [Lead Generation forms](#lead-generation-forms) |
 
 An operator can also create a template **based on** a standard and add fields of their own. See
 [Templates based on a standard](#templates-based-on-a-standard).
@@ -1211,6 +1217,7 @@ case "expandable_banner":      renderTapToExpand(creative)
 case "branded_assets":         renderBrandedAsset(creative)
 case "standard_video":         renderStandardVideo(creative)
 case "sponsored_pin_location": renderPins(creative)
+case "lead_generation":        renderLeadGeneration(creative) // see "Lead Generation forms"
 default:                       renderExistingWay(creative)   // absent, or a value this app does not know
 }
 ```
@@ -1285,8 +1292,11 @@ the ad is really on screen.
 | Branded Assets | `fireImpression`, `fireAssetTap`, `fireClick` | `fireClick` for a tap that opens nothing |
 | Standard Video | `fireImpression`, `fireVideoEvent`, `fireClick` | a skip event, `fireClick` without a destination |
 | Sponsored Pin Locations | see [Sponsored Pin Locations](#sponsored-pin-locations) | |
+| Lead Generation | `fireImpression`, `fireClick` (after `open()` passes the state check) | the form's own events: the SDK fires form open, form start and Website click; see [Request to tracking](#request-to-tracking) |
 
-The SDK never fires anything on its own.
+The SDK never fires anything on its own, except the form events of a
+[Lead Generation](#lead-generation-forms) ad (form open, form start, Website click), which it fires
+from the URLs the form's activation lists.
 
 ---
 
@@ -1828,232 +1838,747 @@ Because the format key is the standard's, the same `case` renders the plain stan
 
 ## Lead Generation forms
 
+### What it is and what you need
+
 A Lead Generation ad is a native creative that your app renders as it renders any other. When the
 viewer taps it, Admoai's hosted form opens inside your app, either in place of the creative
-(inline) or full screen. The viewer fills it in and submits; **your app never sees the answers**,
-they go to the advertiser. The form is served only on `apiVersion: "2025-11-01"`; without it the
-engine does not return one.
+(inline) or full screen. The viewer fills it in and submits. **Your app never sees the answers**:
+they go to the advertiser.
 
-### Opt in
+You need:
 
-Opting in tells the engine two things: that this app can open a form, and which contact values it
-already holds, by name only. You give the SDK a `LeadFormValueProvider`. `availableKeys` must
-answer from memory, without reading a file or calling a server: it is read every time a request is
-built. `value(for:)` is called only after the viewer opened a form, only for the keys that form
-asks about. Values go to that form and nowhere else; nothing is kept on the device.
+- **SDK 1.11.0 or newer.** Older versions do not read the form from the response.
+- **iOS 14 or newer.** The form needs UIKit and WebKit. On macOS `makeLeadFormController` returns `nil`.
+- **`SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01")`.** Without the
+  `apiVersion` the engine does not return a form.
+- **Imports:** `AdMoai`, `UIKit`, and `SafariServices` (to open the form's links).
+
+The dependency line, with the version that contains the form:
 
 ```swift
-// BoltShift, a ride-hailing app: the profile is already in memory.
-final class BoltShiftProfileValues: LeadFormValueProvider {
+.package(url: "https://github.com/admoai/admoai-ios.git", from: "1.11.0")
+```
+
+### Quick start
+
+An app-setup function that opts in, and one class that does the rest: request, render, prepare,
+handle the tap, show the form, give the viewer a way out, and handle the delegate. The `render`,
+`hideCreative` and `openDestination` stubs at the bottom stand for your own UI. The
+retry offer, the loading UI and the inline close control are real code. The listing compiles as written. The steps
+below explain each part.
+
+- **One `AdMoai` for the whole app.** `AdMoai` is a struct, but every copy shares the opt-in, the
+  session and the live forms. Build it once at app setup and give every host the same holder (`AppAds` in the listing): the
+  user set by `setUserConfig` lives in the copy it was called on, so switch users in one place
+  that every screen reads. Never build one per ad slot.
+- **Keep a strong reference to the controller** while the creative is on screen (the host's
+  `controller`). Releasing it tears the form down.
+
+```swift
+import AdMoai
+import SafariServices
+import UIKit
+
+/// The viewer's profile, held in memory. The SDK reads `availableKeys` on every ad request.
+/// Without the viewer's consent it lists no key and gives no value.
+final class ProfileValues: LeadFormValueProvider {
     private let profile: [StandardAttributeKey: String] = [
         .fullName: "Alex Rider",
         .email: "alex@example.com",
-        .phone: "+1 555 0100",
     ]
+    private let viewerConsented: Bool
 
-    var availableKeys: Set<StandardAttributeKey> {
-        Set(profile.keys)
+    init(viewerConsented: Bool) {
+        self.viewerConsented = viewerConsented
     }
 
+    var availableKeys: Set<StandardAttributeKey> {
+        viewerConsented ? Set(profile.keys) : []
+    }
+
+    /// Called off the main thread, after a tap: do not touch UIKit here.
     func value(for key: StandardAttributeKey) async -> String? {
-        profile[key]
+        viewerConsented ? profile[key] : nil
     }
 }
 
-sdk.enableInteractiveExperiences(valueProvider: BoltShiftProfileValues())
-```
-
-An app that holds nothing to pre-fill still opts in: the form starts with empty fields.
-
-```swift
-final class NoPrefillProvider: LeadFormValueProvider {
-    var availableKeys: Set<StandardAttributeKey> {
-        []
-    }
-}
-
-sdk.enableInteractiveExperiences(valueProvider: NoPrefillProvider())
-```
-
-**When the signed-in user changes**, call `enableInteractiveExperiences(valueProvider:)` again
-with the new user's provider, or `disableInteractiveExperiences()` on logout. Open forms are
-closed, and no value of the old user reaches a new form. `setUserConfig(id:)` with a new id also
-closes open forms and drops lookups in progress, but keeps your provider: a provider that holds one
-user's profile must be replaced, so pass the new user's provider too.
-`sdk.interactiveExperiencesEnabled` tells you whether the app is opted in.
-
-### Reading the creative
-
-Request ads as usual. For every creative, switch on `creative.interactiveExperience`:
-
-| Value | What to do |
-|---|---|
-| `nil` | an ordinary creative: existing behaviour |
-| `.unsupported` | do not show this creative: there is nothing for a tap to open |
-| `.leadGeneration(experience)` | render the creative natively as today and fire the impression as today |
-
-```swift
-switch creative.interactiveExperience {
-case nil:
-    renderNatively(creative)
-case .unsupported?:
-    break                                   // skip: a tap would have nothing to open
-case let .leadGeneration(experience)?:
-    renderNatively(creative)
-    sdk.fireImpression(tracking: creative.tracking)
-    prepareForm(for: experience)
-}
-```
-
-### Showing the form
-
-Create one controller per creative, set its delegate and call `prepare()` while the creative is
-on screen. `makeLeadFormController` returns `nil` when the app did not opt in or the platform
-cannot show the form: then do not show the creative.
-
-```swift
+/// The app's one `AdMoai`, built once at app setup and handed to every screen that shows ads.
+/// It is a class so every screen reads the same value: `AdMoai` is a struct, and the user set by
+/// `setUserConfig` lives in the copy it was called on.
 @MainActor
-final class LeadCreativeHost: LeadFormControllerDelegate {
-    private var controller: LeadFormController?
-    private let creative: Creative
-    private let sdk: AdMoai
-    private let container: UIView                // the app owns its size, scrolling and keyboard insets
-    private weak var presenter: UIViewController?
-    private var shownForm: UIView?               // the inline form, removed when the form ends
-    private var presentedForm: UIViewController? // the full-screen form, dismissed when the form ends
+final class AppAds {
+    private(set) var sdk: AdMoai
+    /// Moves on every user change, so an ad requested for the previous user can be dropped.
+    private(set) var userGeneration = 0
 
-    init(creative: Creative, sdk: AdMoai, container: UIView, presenter: UIViewController) {
-        self.creative = creative
-        self.sdk = sdk
-        self.container = container
-        self.presenter = presenter
+    init(userId: String, viewerConsented: Bool) {
+        sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
+        sdk.setUserConfig(id: userId)
+        sdk.enableInteractiveExperiences(valueProvider: ProfileValues(viewerConsented: viewerConsented))
     }
 
-    func prepare(for experience: LeadGenerationExperience, fullScreen: Bool = false) {
-        let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
-        guard let controller = sdk.makeLeadFormController(for: experience, presentation: presentation) else {
-            return                               // do not show the creative
-        }
-        controller.delegate = self
-        self.controller = controller
-        controller.prepare()                     // while the creative is on screen
+    func userSignedIn(id: String, values: LeadFormValueProvider) {
+        sdk.setUserConfig(id: id)                    // a new id disposes every live form
+        sdk.enableInteractiveExperiences(valueProvider: values)
+        userGeneration += 1
+    }
+
+    func userSignedOut() {
+        sdk.clearUserConfig()
+        sdk.disableInteractiveExperiences()
+        userGeneration += 1
     }
 }
-```
 
-On tap, fire the creative click exactly once as today, then call `open()`. The SDK fires no
-second click. Inline, put `controller.formView` where the creative was; full screen, present
-`controller.formViewController`.
+@MainActor
+final class LeadFormHost: LeadFormControllerDelegate {
+    private let ads: AppAds                          // the app's one AdMoai, never a new one per slot
+    private let container: UIView                    // you own its size, scrolling and keyboard insets
+    private weak var presenter: UIViewController?
+    private var creative: Creative?
+    private var controller: LeadFormController?      // keep it while the creative is on screen
+    private var inlineForm: UIView?
+    private var closeButton: UIButton?
+    private var presentedForm: UIViewController?
+    private var retryAlert: UIAlertController?
+    private var creativeUserGeneration = 0          // the user the shown creative was chosen for
+    private var loadingOverlay: UIView?
 
-```swift
-extension LeadCreativeHost {
+    init(ads: AppAds, presenter: UIViewController, container: UIView) {
+        self.ads = ads
+        self.presenter = presenter
+        self.container = container
+    }
+
+    // MARK: Request and render
+
+    func loadAd(fullScreen: Bool) async throws {
+        let generation = ads.userGeneration
+        let request = ads.sdk.createRequestBuilder()
+            .addPlacement(key: "home", format: .native)
+            .build()
+        let response = try await ads.sdk.requestAds(request)
+        // The user changed while the ad loaded: it was chosen for someone else, so drop it.
+        guard ads.userGeneration == generation else { return }
+        guard let creative = response.body.data?.first?.creatives?.first else { return }
+        controller?.dispose()                        // a new ad replaces the previous one and its form
+        controller = nil
+        if self.creative != nil {
+            hideCreative()                           // a previous ordinary ad: no form disposal hides it
+        }
+        self.creative = nil
+
+        switch creative.interactiveExperience {
+        case nil:
+            self.creative = creative
+            creativeUserGeneration = generation
+            render(creative)                         // an ordinary creative
+        case .unsupported?:
+            return                                   // do not show it: a tap would open nothing
+        case let .leadGeneration(experience)?:
+            let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
+            guard let controller = ads.sdk.makeLeadFormController(for: experience, presentation: presentation) else {
+                return                               // not opted in, or no secure form view: do not show it
+            }
+            controller.delegate = self
+            self.controller = controller
+            self.creative = creative
+            creativeUserGeneration = generation
+            render(creative)
+            controller.prepare()                     // optional: warms the form while the creative is on screen
+        }
+    }
+
+    /// Call it when the creative is actually on screen, as for any creative.
+    func creativeDidAppear() {
+        guard let creative, ads.userGeneration == creativeUserGeneration else { return }
+        ads.sdk.fireImpression(tracking: creative.tracking)
+    }
+
+    // MARK: The tap
+
     func creativeTapped() {
-        guard let controller else { return }
-        sdk.fireClick(tracking: creative.tracking)       // once, as for any creative
-        controller.open()
-        // open() can end the form at once (its 15 minutes passed): then there is nothing to show.
-        guard self.controller === controller, controller.state != .expired else { return }
+        guard let creative else { return }
+        guard ads.userGeneration == creativeUserGeneration else {
+            hideCreative()                           // chosen for the previous user: never opened for this one
+            self.creative = nil
+            return
+        }
+        guard let controller else {
+            if openDestination(creative) {           // an ordinary creative: click only when it opened
+                ads.sdk.fireClick(tracking: creative.tracking)
+            }
+            return
+        }
+        guard inlineForm == nil, presentedForm == nil else {
+            // The form is already up. After a retryable failure whose offer could not be shown
+            // (the form was off screen), the tap retries.
+            if case .failed(_, retryable: true) = controller.state, retryAlert == nil {
+                showLoading(true)
+                controller.retry()
+            }
+            return
+        }
+        if controller.presentation == .fullScreen,
+           presenter?.viewIfLoaded?.window == nil || presenter?.presentedViewController != nil {
+            return                                   // nothing to present from: no open, no click
+        }
+        controller.open()                            // first: it can end the form at once
+
+        switch controller.state {
+        case .expired, .disposed, .failed(_, retryable: false):
+            closeForm(controller)                    // no click: there is no form to show
+            return
+        default:
+            break
+        }
+
+        ads.sdk.fireClick(tracking: creative.tracking)   // once; the SDK fires no second click
         switch controller.presentation {
         case .inline:
             let form = controller.formView
             form.frame = container.bounds
+            form.autoresizingMask = [.flexibleWidth, .flexibleHeight]   // follows rotation
             container.addSubview(form)
-            shownForm = form
+            inlineForm = form
+            addCloseControl()                        // the form draws no Close while it loads
         case .fullScreen:
-            let form = controller.formViewController   // a new one on every access: keep it
-            presenter?.present(form, animated: true)
+            let form = controller.formViewController   // cached: the same one every time
             presentedForm = form
+            presenter?.present(form, animated: true) { [weak self] in
+                // The transition is still finishing inside this block: offer on the next main-loop turn.
+                DispatchQueue.main.async { self?.screenDidAppear() }
+            }
+        }
+        if controller.state != .visible {
+            showLoading(true)                        // laid OVER the form's view, never instead of it
         }
     }
-}
-```
 
-### Delegate
 
-The controller reports through `LeadFormControllerDelegate` (on the main actor, held weakly).
+    /// Call it when the form is back in view: from `viewDidAppear`, when an inline form's cell is
+    /// displayed again, and after another form's retry offer closed. A retryable failure that arrived
+    /// while the offer could not be shown gets it now. The listing calls it once a full-screen form has
+    /// finished sliding in.
+    func screenDidAppear() {
+        guard let controller, inlineForm != nil || presentedForm != nil,
+              case .failed(_, retryable: true) = controller.state else { return }
+        if offerRetry(for: controller) {
+            showLoading(false)
+        }
+    }
 
-| Callback | What to do |
-|---|---|
-| `didChange state` | show your own loading UI until `.visible`; `.failed(errorCode:retryable: true)`: offer a retry with `controller.retry()`; `.failed(errorCode:retryable: false)` or `.expired`: close the form and show your normal content; `.submitted(leadId:submittedAt:)`: the lead was accepted, at `submittedAt`; `.disposed`: the form ended (you disposed it, or the SDK did when the user or the provider changed): remove or dismiss it |
-| `leadFormControllerDidRequestClose` | call `controller.dispose()`; the `.disposed` that follows removes the form |
-| `openExternalURL(_:purpose:)` | open the link in an `SFSafariViewController`, never inside the form, presented from the full-screen form when it is on screen |
+    // MARK: LeadFormControllerDelegate
 
-```swift
-extension LeadCreativeHost {
     func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+        if case .failed(_, retryable: true) = state {
+            // the retry offer stays while the form is failed
+        } else {
+            withdrawRetryOffer()
+        }
         switch state {
         case .visible:
-            hideLoadingUI()
+            showLoading(false)
         case .failed(_, retryable: true):
-            offerRetry { controller.retry() }
+            // The loading UI, with its Close, stays until the retry offer is really on screen: the
+            // viewer always has a way out. Before a tap there is nothing to offer; the tap retries.
+            if inlineForm != nil || presentedForm != nil, offerRetry(for: controller) {
+                showLoading(false)
+            }
         case .failed(_, retryable: false), .expired:
             closeForm(controller)
-            showNormalContent()
-        case let .submitted(leadId, _):
-            thankTheViewer(leadId: leadId)
-        case .disposed:                          // closed by you, or ended by the SDK
+        case .disposed:                              // closed by you or by the SDK
             removeForm(controller)
-            hideLoadingUI()
         default:
-            showLoadingUI()
+            break                                    // idle ... readyToShow, submitting, submitted
         }
     }
 
     func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-        closeForm(controller)
+        closeForm(controller)                        // the form's Close or "Not now"
     }
 
     func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
-        // A full-screen form is already presented: present the link from it.
+        // Never inside the form. A full-screen form is on screen: present the link from it.
         (presentedForm ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
     }
 
+    // MARK: The way out
+
+    /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
+    /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
+    /// presenting or transitioning. Otherwise nothing is shown now (and the loading UI with its Close
+    /// stays): `screenDidAppear()` offers it when the form is back in view.
+    @discardableResult
+    private func offerRetry(for controller: LeadFormController) -> Bool {
+        guard retryAlert == nil, controller.formView.window != nil,
+              let host = presentedForm ?? presenter, host.viewIfLoaded?.window != nil,
+              host.presentedViewController == nil, host.transitionCoordinator == nil else { return false }
+        let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
+            self?.retryAlert = nil
+            self?.showLoading(true)                  // back to the loading UI, with its Close
+            controller.retry()
+        })
+        alert.addAction(UIAlertAction(title: "Close", style: .cancel) { [weak self] _ in
+            self?.retryAlert = nil
+            controller.dispose()
+        })
+        host.present(alert, animated: true)
+        guard host.presentedViewController === alert else { return false }   // refused: never kept
+        retryAlert = alert
+        return true
+    }
+
+    private func withdrawRetryOffer() {
+        retryAlert?.dismiss(animated: false)
+        retryAlert = nil
+    }
+
+    /// An inline form draws no Close while it loads or between its first stage and its confirmation.
+    private func addCloseControl() {
+        let button = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in
+            self?.controller?.dispose()
+        })
+        button.setTitle("Close", for: .normal)
+        button.translatesAutoresizingMaskIntoConstraints = false
+        container.addSubview(button)                 // over the form, in the corner
+        NSLayoutConstraint.activate([
+            button.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
+            button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
+        ])
+        closeButton = button
+    }
+
     private func closeForm(_ controller: LeadFormController) {
-        controller.dispose()                     // reports .disposed, which removes the form
+        controller.dispose()                         // reports .disposed, which removes the form
     }
 
     private func removeForm(_ controller: LeadFormController) {
-        shownForm?.removeFromSuperview()
-        presentedForm?.dismiss(animated: true)
-        shownForm = nil
+        withdrawRetryOffer()
+        closeButton?.removeFromSuperview()
+        inlineForm?.removeFromSuperview()
+        presentedForm?.presentingViewController?.dismiss(animated: true)   // the form, not an alert above it
+        closeButton = nil
+        inlineForm = nil
         presentedForm = nil
+        showLoading(false)
         if self.controller === controller {
             self.controller = nil
+            creative = nil                           // a tap must not fire a click for a form that is gone
+            hideCreative()                           // or request a new ad
         }
+    }
+
+    // MARK: Your app's own UI (stubs)
+
+    private func render(_ creative: Creative) {}
+    private func hideCreative() {}
+
+    /// Your loading UI, laid OVER the form's view, never instead of it: the form keeps loading under it.
+    /// A full-screen form has no Close of its own while it loads, so the overlay carries one.
+    private func showLoading(_ on: Bool) {
+        guard on else {
+            loadingOverlay?.removeFromSuperview()
+            loadingOverlay = nil
+            return
+        }
+        guard loadingOverlay == nil, let controller else { return }
+        let overlay = UIView(frame: .zero)
+        overlay.backgroundColor = .systemBackground
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        overlay.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+        ])
+        if presentedForm != nil {
+            let close = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in
+                self?.controller?.dispose()
+            })
+            close.setTitle("Close", for: .normal)
+            close.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(close)
+            NSLayoutConstraint.activate([
+                close.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 8),
+                close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -8),
+            ])
+        }
+        let parent: UIView = presentedForm?.view ?? controller.formView
+        overlay.frame = parent.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        parent.addSubview(overlay)
+        loadingOverlay = overlay
+    }
+    private func openDestination(_ creative: Creative) -> Bool { false }   // true when it opened
+}
+```
+
+#### SwiftUI
+
+Inline, wrap the form's view in a `UIViewRepresentable`. Full screen, present `formViewController`
+from the view controller that hosts your SwiftUI view. The rest (request, controller, delegate,
+retry offer, close control) is the host above, held by your view model.
+
+```swift
+import AdMoai
+import SwiftUI
+import UIKit
+
+/// An inline form inside a SwiftUI hierarchy. Keep the controller in an object that outlives the
+/// view (a model or view model): releasing the controller tears the form down.
+struct InlineLeadForm: UIViewRepresentable {
+    let controller: LeadFormController
+
+    func makeUIView(context: Context) -> UIView {
+        controller.formView
+    }
+
+    func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/// A full-screen form is presented by a view controller: use the one that hosts your SwiftUI view.
+@MainActor
+func presentLeadForm(_ controller: LeadFormController, from host: UIViewController) {
+    host.present(controller.formViewController, animated: true)
+}
+```
+
+### Step 1: declare support in the ad request
+
+Opting in tells the engine two things: that this app can open a form, and which contact values it
+already holds, by name only. In the Quick start it is `AppAds.init`, run once at app setup.
+
+```swift
+sdk.enableInteractiveExperiences(valueProvider: ProfileValues(viewerConsented: true))   // opt in, once
+sdk.disableInteractiveExperiences()                                // opt out
+sdk.interactiveExperiencesEnabled                                  // Bool: opted in and the platform can show a form
+```
+
+The keys are the cases of `StandardAttributeKey`:
+
+| Case | Wire key | Type | Form input | Limits |
+|---|---|---|---|---|
+| `.firstName` | `firstName` | String | text | trimmed, not empty, at most 256 characters |
+| `.lastName` | `lastName` | String | text | same |
+| `.fullName` | `fullName` | String | text | same |
+| `.email` | `email` | String | email | same |
+| `.phone` | `phone` | String | phone | same |
+| `.age` | `age` | String | number | same; a whole number as text, for example `"34"` |
+| `.gender` | `gender` | String | a choice | one of `female`, `male`, `other`, `prefer_not_to_say` |
+
+Every value you return is a Swift `String`; the form's input type decides how the viewer sees and
+edits it.
+
+There are no Custom keys: the advertiser's own questions are always typed by the viewer.
+
+- The key names go on every decision request while you are opted in. Values never do.
+- A key is a promise that you can supply a value when the form opens. List only keys you hold.
+- An app that holds nothing still opts in: the form starts with empty fields. Return `[]` from
+  `availableKeys`.
+- **When the signed-in user changes,** call `enableInteractiveExperiences(valueProvider:)` again with
+  the new user's provider (a new instance: the same one changes nothing), or call
+  `disableInteractiveExperiences()` on logout. Open forms are disposed, and no value of the old user
+  reaches a new form. `setUserConfig(id:)` with a new id and `clearUserConfig()` also dispose live
+  forms but keep your provider, so replace it too. `disposeAllLeadForms()` disposes every live form
+  without opting out, and it is synchronous: every form is disposed before it returns. Use it when the
+  screens that hold them go away.
+- `AdMoai` is a struct. Keep your `sdk` in a `var` wherever you call `setUserConfig` or
+  `clearUserConfig`, and keep one for the whole app (see the Quick start).
+
+### Step 2: read the response
+
+For every creative, switch on `creative.interactiveExperience`:
+
+| Value | What to do |
+|---|---|
+| `nil` | an ordinary creative: render it as today |
+| `.unsupported` | do not show this creative: a tap would have nothing to open |
+| `.leadGeneration(experience)` | render the creative as today, create a controller, and fire the impression when the creative is on screen (`creativeDidAppear`) |
+
+The creative of the `lead_generation` format carries these four content keys:
+
+| Key | What it is |
+|---|---|
+| `image` | the creative's image |
+| `headline` | the headline |
+| `supporting_text` | the supporting text |
+| `cta_text` | the call to action |
+
+There is no `destination_url`: a Lead Generation creative has no destination, and its tap opens the
+form. Read the keys as for any native creative (see [Optional content](#optional-content-absent-means-not-set)).
+
+The descriptor `experience` carries `formId`, `preparedVersionId`, `formInstanceId`, `expiresAt` and
+`prefillAttributeKeys`. Pass it to `makeLeadFormController(for:presentation:)`, with `.inline` or
+`.fullScreen`. That is the `loadAd` method of the Quick start.
+
+- **A served form can be opened for 15 minutes.** After that, the next `prepare()` or `open()` reports
+  `.expired` (there is no timer). The SDK judges the time on a monotonic clock anchored to the
+  server's time, so a wrong device clock does not matter. The 15 minutes are not paused while the
+  app is in the background. For an old creative, request a new ad.
+- `makeLeadFormController` returns `nil` when you did not opt in, when the platform has no secure
+  form view, or when the descriptor's `formInstanceId` is malformed. In each case, do not show the
+  creative.
+
+### Step 3: prewarm (optional)
+
+`controller.prepare()` loads the form in a web view in the background while the creative is on
+screen, and makes one network round trip per creative. Call it for creatives likely to be tapped.
+It is optional: without it, `open()` prepares the form first.
+
+- At most 2 forms prepare in the background at once. A third stays `idle` in a queue until one of the
+  two is opened, disposed or failed.
+- `open()` never waits for that queue.
+
+### Step 4: the tap
+
+On a tap on a form creative, in this order:
+
+1. Call `controller.open()`. It can end the form at once.
+2. Read `controller.state`. If it is `.expired`, `.disposed` or `.failed(_, retryable: false)`, do
+   **not** fire the click: close the form and restore or replace the creative.
+3. Otherwise call `sdk.fireClick(tracking: creative.tracking)` once, and show the form right
+   away: inline, add `controller.formView` to your hierarchy (with
+   `form.frame = container.bounds` and
+   `form.autoresizingMask = [.flexibleWidth, .flexibleHeight]`, so rotation works); full screen,
+   present `controller.formViewController` (the same instance every time).
+4. Lay your loading UI over the form's view, and keep it until the delegate reports `.visible`.
+
+A tap on an ordinary creative (no controller) opens its destination (`openDestination`) and fires
+the click only when it opened, as for any creative. A Lead Generation creative has no destination.
+The listing also drops an ad that finishes loading after the user changed (`userGeneration`): it
+was chosen for the previous user.
+
+That is `creativeTapped` in the Quick start. A tap on a form in a retryable failure retries it.
+
+**Never hide the form's view while it loads.** iOS detects visibility itself: a ready form shows as
+soon as its view is on screen (in a window, app in the foreground, not hidden, alpha above 0), so a
+view covered by your loading UI still counts. There is no not-shown failure on iOS (Android and
+Flutter have one, because there the app reports visibility), and no `setVisible`.
+
+### Step 5: values
+
+`LeadFormValueProvider` has two members:
+
+- `availableKeys` is read on every ad request. Answer from memory.
+- `value(for:)` is `async`. It is called only after a tap, only for the keys the form asked for and
+  you listed. It runs concurrently and **off the main thread**: do not touch UIKit in it.
+
+The SDK waits 1.5 seconds in all. A late value is dropped. An invalid value is dropped (the rules
+in Step 1). Return `nil` to leave a field empty. Values go only to the form, and are never stored or
+logged.
+
+**Consent.** The SDK does not check consent. Return `nil`, and list no keys, when the viewer has not
+consented.
+
+```swift
+final class ConsentAwareValues: LeadFormValueProvider {
+    private let profile: [StandardAttributeKey: String]
+    private let viewerConsented: Bool
+
+    init(profile: [StandardAttributeKey: String], viewerConsented: Bool) {
+        self.profile = profile
+        self.viewerConsented = viewerConsented
+    }
+
+    var availableKeys: Set<StandardAttributeKey> {
+        viewerConsented ? Set(profile.keys) : []
+    }
+
+    func value(for key: StandardAttributeKey) async -> String? {
+        viewerConsented ? profile[key] : nil
     }
 }
 ```
 
-### Why a form failed
+When consent changes, opt in again with a new provider instance.
 
-`.failed(errorCode:retryable:)` says why. Decide whether to offer a retry from `retryable`, never
-from the code, and never show the code to the viewer; log it to understand what happened.
+### Step 6: states
 
-| `errorCode` | Meaning |
+The delegate hears every change of `controller.state` (`LeadFormState`).
+
+| State | What the viewer sees | What your app does |
+|---|---|---|
+| `idle` | the creative | nothing; `prepare()` or `open()` starts the form (it waits here when two other forms are preparing) |
+| `preparing` | the creative | nothing |
+| `prepared` | the creative | nothing; `open()` activates it |
+| `activating` | your loading UI over the form's view | keep it |
+| `readyToShow` | your loading UI over the form's view | nothing: the form is ready and shows as soon as its view is on screen. Never hide the view |
+| `visible` | the form (the view is in a window, the app is in the foreground, not hidden, alpha above 0) | hide your loading UI |
+| `submitting` | the form, sending | nothing. If the send fails (`submit_failed`) the form shows its own error and goes back to `visible`; your app is not told |
+| `submitted(leadId:submittedAt:)` | the confirmation | nothing required; the lead was accepted at `submittedAt` |
+| `failed(errorCode:retryable: true)` | your retry offer, over the form | present the retry offer above the form, with Retry (`controller.retry()`) and Close (`dispose()`); withdraw it when the state leaves `.failed` |
+| `failed(errorCode:retryable: false)` | your normal content | close the form (`dispose()`), which removes its view |
+| `expired` | your normal content | close the form, request a new ad |
+| `disposed` | your normal content | remove the form's view and any close control, drop the controller, hide the creative or request a new ad |
+
+**A way out in every state.** The viewer must never be stuck:
+
+- **Full screen.** The form draws its own Close and "Not now" on its first stage and on the
+  confirmation. While it loads, and on a failure, your loading UI and your retry offer must offer
+  Close too. The listing's `showLoading(_:)` is real code and the one entry point for your loading UI:
+  a `UIView` overlay with a `UIActivityIndicatorView` and, for a full-screen form, a Close
+  `UIButton` that calls `dispose()`, laid over the form and removed on `.visible` or when the form
+  is removed. The listing's retry offer is real code: a `UIAlertController` with Retry and Close,
+  presented from `presentedForm ?? presenter`, so it is visible above the full-screen modal. It is
+  shown only while the form's view is in a window, from a presenter whose view is in a window and
+  that is not presenting or transitioning. Otherwise nothing is shown at that moment, and the loading
+  UI with its Close stays, so the viewer always has a way out. Call the host's `screenDidAppear()`
+  when the form is back in view: from your screen's `viewDidAppear`, when an inline form's cell is
+  displayed again (`tableView(_:willDisplay:forRowAt:)` or its collection-view twin), and on your
+  other hosts after one form's retry offer closes. The listing calls it itself once a full-screen
+  form has finished sliding in.
+- **Inline.** The form draws no Close while it loads or on its middle stages, so your app provides a
+  close control that calls `dispose()`. The listing adds a `UIButton` over the form in
+  `addCloseControl()` and removes it in `removeForm`. On the first stage and on the confirmation the
+  form's own Close is also there, and the app's control may hide then. The retry offer is the same alert, presented
+  from `presenter`.
+- **Final failure, expiry and an SDK dispose** close and remove the form (`closeForm`, `removeForm`).
+
+### Step 7: closing
+
+| Close path | What the app is told / does |
 |---|---|
-| `form_not_available` | Lead Generation is not available for this app right now (the form page answered 404 or another 4xx, except 408 and 429). Not retryable: stop offering the form on this ad. |
-| `temporary_failure` | The form page could not be loaded (a 5xx server error, 429 rate limited, 408 timeout, or no network). Retryable: call `retry()`. |
-| `navigation_blocked` | The page tried to leave the form, so the SDK closed it. Not retryable. |
-| `renderer_gone` | The page's web content process ended. Retryable until the form was opened. |
-| `reloaded` | The page reloaded after the form was opened, and what the viewer typed is gone. Not retryable. |
-| `bridge_error` | The page and the SDK could not talk to each other (for example, an app built with an older SDK). Not retryable. |
-| any other | The code the form reported, such as `expired`, `revoked` or `rate_limited`. Follow `retryable`. |
+| the form's Close or "Not now" | `leadFormControllerDidRequestClose`; the app calls `dispose()` |
+| inline, while the form loads or on its middle stages (the form draws no Close) | none: your own close control calls `dispose()` |
+| full screen, while the form loads or after a failure | none: your loading UI and retry offer carry a Close that calls `dispose()` |
+| a back control of the app's own | `handleBack()`; it may lead to a close request |
+| system back | none on iOS |
+| swipe | none: full screen is a `.fullScreen` modal, and inline has no swipe |
+| the app closing it | `dispose()` gives `.disposed` |
+| after submit | the confirmation's close, as the first row |
+| the SDK closing it | user change, provider change, opt-out or `disposeAllLeadForms()`: `.disposed` |
+| failure or expiry | the delegate hears `.failed` or `.expired`; the app closes it (`dispose()`) |
 
-### Good to know
+iOS has no system back button. If your screen has its own back control, give the press to the form
+first:
 
-- **Preparing is bounded.** At most two forms prepare in the background at once; a tap always
-  goes ahead, even if its form was not prepared yet.
-  A `retry()` on a form the viewer never opened follows the same limit: it may wait for a free
-  slot, and the state stays `.failed` until it starts. A tap on that form retries it at once.
-- **A served form can be opened for 15 minutes.** After that the state is `.expired`.
-- **Back.** iOS has no system back button, but if your screen has its own back control or
-  gesture, give the press to the form first: `if controller?.handleBack() == true { return }`.
-  While the form is on screen it goes back one stage with the answers kept, or, on its first stage
-  and on the confirmation, asks to close through `leadFormControllerDidRequestClose`. It returns
-  `false`, and does nothing, when the form is not on screen.
-- **Nothing is kept on the device.** No answer and no pre-fill value is stored.
-- **Leads can reach the advertiser's webhook more than once** with the same `lead_id`.
-  Receivers should de-duplicate by it.
+```swift
+@MainActor
+func backPressed(controller: LeadFormController?) -> Bool {
+    controller?.handleBack() == true     // true: the form took the press
+}
+```
+
+While the form is on screen it goes back one stage with the answers kept, or, on its first stage and
+on the confirmation, asks to close through `leadFormControllerDidRequestClose`. It returns `false`
+when the form is not on screen.
+
+After any close, hide the creative or request a new ad. A disposed controller never opens again, so
+a re-tap must not fire a click: drop the controller when you see `.disposed`.
+
+### Step 8: the Website button and links
+
+The form asks your app to open its https links through the **required** delegate method
+`leadFormController(_:openExternalURL:purpose:)`. The purpose is `LeadFormLinkPurpose.privacyPolicy`
+or `.websiteCta`.
+
+- Open the link in an `SFSafariViewController`, never inside the form, so the answers typed so far
+  stay. Present it from the full-screen form when that is on screen.
+- Do not add the form's identifiers or any value to the link.
+- The Website click is counted only when the link was handed to your app.
+- The Website button appears only after a submission in this session. A reopened form that was
+  already sent shows its confirmation with no Website button.
+
+### Request to tracking
+
+| Beacon | Who fires it | When | SDK call | How double counting is prevented |
+|---|---|---|---|---|
+| impression | your app | when the creative is on screen | `fireImpression(tracking:)` | once per time the creative is shown, as for any creative |
+| click | your app | on tap, after `open()` passes the state check | `fireClick(tracking:)` | your app fires it once; the SDK fires no second click |
+| form open | the SDK | when the form is first shown to the viewer | automatic | the activation's URL, once per controller, 3 attempts (at once, +1 s, +2 s) |
+| form start | the SDK | when the viewer first interacts with a field | automatic | same |
+| Website click | the SDK | when the link was handed to your app | automatic | same |
+| form submit | Admoai's server, when the form is submitted | when the viewer submits the form | none: your app has nothing to do | counted once per lead by the server |
+
+### Errors
+
+`.failed(errorCode:retryable:)` says why. Decide on retry from `retryable`, never from the code, and
+never show the code to the viewer. Log it to understand what happened.
+
+| Code | Retryable | What to show |
+|---|---|---|
+| `temporary_failure` | yes (see the note) | your retry offer; `retry()` (or the next tap through `open()`) loads it again in the same view. Meaning: no network, 5xx/408/429, a start-up step did not answer in time (page ready 20 s, prepared 30 s, activated 30 s, prefill applied 5 s) |
+| `rate_limited` | yes | your retry offer |
+| `renderer_gone` | yes before activation, no after | before: your retry offer (fresh page in the same view); after: hide the creative |
+| `form_not_available` | no | hide the creative (the page answered 404 or another 4xx) |
+| `navigation_blocked` | no | hide the creative (the page tried to leave the form, including a reload) |
+| `bridge_error` | no | hide the creative (an unknown bridge version, a refused first `bridge_ready`, a refused message the step waited for, or a message the SDK could not send) |
+| `revoked` | no | hide the creative (the form session is no longer valid) |
+| `unauthorized` | no | hide the creative (the form session is no longer valid) |
+
+- `temporary_failure` can come back **not** retryable when the page reports it as fatal. Decide from
+  `retryable`.
+- `expired` is never a failure: it is the `.expired` state.
+- A code the catalog marks final is never retryable, whatever the page says.
+- Deadlines count foreground time: a viewer who leaves the app mid-load does not come back to a
+  failure from the SDK's own deadlines. A page load the system cut while the app was away can still
+  fail retryably. The 15 minutes of the form's life are not paused.
+- A retry of a form the viewer never opened may wait for a free background slot (Step 3); the state
+  stays `.failed` until it starts. A tap retries it at once.
+- The SDK logs a warning through your `SDKConfig` logger when it refuses to create a form
+  ("Lead form not created"), misses a handshake deadline ("Lead form page missed the ... deadline"),
+  or has no delegate for a link.
+
+### Journey Lead Forms
+
+A Journey screen can be a Lead Generation creative. Its creative carries the same
+`interactiveExperience`, and you handle it with the same steps as any Lead Generation ad. Form events never complete a
+Journey. Keep your Journey integration as it is (the same `sessionId`, the same beacons): sending
+the form is not the Journey's completion event.
+
+### Platform notes
+
+- **Rotation:** set `form.autoresizingMask = [.flexibleWidth, .flexibleHeight]` on an inline form, as in the Quick start; a full-screen form is laid out by its view controller.
+- **Process death:** the form and its answers are lost; request a new ad.
+- **Keyboard:** inline, your app owns the insets; full screen relies on WKWebView's own scrolling.
+- **Dark mode:** the form page draws its own colors.
+- **Accessibility:** the web content is exposed to VoiceOver.
+- **The secure surface guarantees:** one page and one origin, main frame only; non-persistent
+  storage; no pop-ups; not inspectable; navigation away ends the form.
+- **Threading:** the controller and the delegate are main-actor; the value provider is not.
+- **One `AdMoai` per app:** the background bound (Step 3) and the disposal on a user change are shared
+  by every copy of the one you create. Pass that one to every screen.
+- **Leads can reach the advertiser's webhook more than once** with the same `lead_id`. Receivers
+  should de-duplicate by it.
+
+### Testing your integration
+
+- Use API version `2025-11-01` and a placement with a Lead Generation ad. Ask your Admoai contact for
+  a test placement.
+- To see `.expired`, wait 15 minutes after the ad was served, then tap.
+- To see a failure, turn on airplane mode before the tap: you get `temporary_failure`. Turn it off and retry.
+- The simulator works. `formView` needs UIKit.
+- Pass your own `Logger` in `SDKConfig` (or watch the `com.admoai.sdk` subsystem) and look for the
+  warnings named in Errors.
+
+### For AI coding agents
+
+**Do:**
+
+1. Opt in once, with a provider that answers from memory.
+2. Set `apiVersion` to `"2025-11-01"`.
+3. Switch on `interactiveExperience` for every creative.
+4. Call `open()` before `fireClick`, and check the state between them.
+5. Implement all three delegate methods.
+6. On `.disposed`, remove the form's view and drop the controller.
+7. Request a new ad after a close.
+8. Give the viewer a way out in every state: a retry offer over the form with Retry and Close, a loading UI with a Close for a full-screen form (`showLoading(_:)` in the listing), and a close control for an inline form.
+9. Keep a strong reference to the controller while the creative is on screen.
+10. Use the app's one `AdMoai`.
+
+**Do not:**
+
+1. Put values in the request.
+2. Fire form events yourself.
+3. Open links inside the form.
+4. Retry from the error code.
+5. Show a creative whose controller is `nil`.
+6. Touch UIKit in `value(for:)`.
+7. Hide the form's view while it loads: lay your loading UI over it.
+8. Create an `AdMoai` per ad slot.
 
 ---
 
@@ -2545,6 +3070,7 @@ APIResponse<DecisionResponse>
 │   │               ├── delivery: String?           // "json", "vast_tag", "vast_xml"
 │   │               ├── vast: VastData?             // {tagUrl} or {xmlBase64}
 │   │               ├── journey: CreativeJourney?   // Journey serves only — see Journey Ads
+│   │               ├── interactiveExperience: InteractiveExperience?  // Lead Generation form; needs 2025-11-01 — see Lead Generation forms
 │   │               └── verificationScriptResources: [VerificationScriptResource]?  // OM verification data
 │   ├── errors: [AdMoaiError]?
 │   └── warnings: [AdMoaiWarning]?
