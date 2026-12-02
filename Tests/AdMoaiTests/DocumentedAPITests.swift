@@ -506,6 +506,9 @@ final class ConsentAwareValues: LeadFormValueProvider {
 #if canImport(UIKit) && canImport(SafariServices)
     // Scenario: README "Lead Generation forms" / "Quick start": the listing as in the README, without
     // its three import lines (this file already imports AdMoai, SafariServices and UIKit).
+    // README-BEGIN: quick-start
+    // swiftformat:disable all
+
     /// The viewer's profile, held in memory. The SDK reads `availableKeys` on every ad request.
     /// Without the viewer's consent it lists no key and gives no value.
     final class ProfileValues: LeadFormValueProvider {
@@ -568,6 +571,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
         private var closeButton: UIButton?
         private var presentedForm: UIViewController?
         private var retryAlert: UIAlertController?
+        private var loadingOverlay: UIView?
 
         init(ads: AppAds, presenter: UIViewController, container: UIView) {
             self.ads = ads
@@ -584,8 +588,8 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 .build()
             let response = try await ads.sdk.requestAds(request)
             // The user changed while the ad loaded: it was chosen for someone else, so drop it.
-            guard ads.userGeneration == generation,
-                  let creative = response.body.data?.first?.creatives?.first else { return }
+            guard ads.userGeneration == generation else { return }
+            guard let creative = response.body.data?.first?.creatives?.first else { return }
             controller?.dispose() // a new ad replaces the previous one and its form
             controller = nil
             if self.creative != nil {
@@ -629,7 +633,15 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 }
                 return
             }
-            guard inlineForm == nil, presentedForm == nil else { return }
+            guard inlineForm == nil, presentedForm == nil else {
+                // The form is already up. After a retryable failure whose offer could not be shown
+                // (the form was off screen), the tap retries.
+                if case .failed(_, retryable: true) = controller.state, retryAlert == nil {
+                    showLoading(true)
+                    controller.retry()
+                }
+                return
+            }
             controller.open() // first: it can end the form at once
 
             switch controller.state {
@@ -673,7 +685,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
             case .failed(_, retryable: true):
                 showLoading(false)
                 if inlineForm != nil || presentedForm != nil {
-                    offerRetry(for: controller) // on screen; before a tap, the tap itself retries
+                    offerRetry(for: controller) // only while on screen; before a tap, the tap retries
                 }
             case .failed(_, retryable: false), .expired:
                 closeForm(controller)
@@ -700,8 +712,12 @@ final class ConsentAwareValues: LeadFormValueProvider {
         // MARK: The way out
 
         /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
+        /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
+        /// presenting anything else. Otherwise nothing is shown, and the next tap retries.
         private func offerRetry(for controller: LeadFormController) {
-            guard retryAlert == nil, let host = presentedForm ?? presenter else { return }
+            guard retryAlert == nil, controller.formView.window != nil,
+                  let host = presentedForm ?? presenter,
+                  host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
             let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
                 self?.retryAlert = nil
@@ -712,8 +728,10 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 self?.retryAlert = nil
                 controller.dispose()
             })
-            retryAlert = alert
             host.present(alert, animated: true)
+            if host.presentedViewController === alert {
+                retryAlert = alert // never keep an alert that was not presented
+            }
         }
 
         private func withdrawRetryOffer() {
@@ -744,7 +762,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
             withdrawRetryOffer()
             closeButton?.removeFromSuperview()
             inlineForm?.removeFromSuperview()
-            presentedForm?.dismiss(animated: true)
+            presentedForm?.presentingViewController?.dismiss(animated: true) // the form, not an alert above it
             closeButton = nil
             inlineForm = nil
             presentedForm = nil
@@ -760,15 +778,59 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
         private func render(_ creative: Creative) {}
         private func hideCreative() {}
-        private func showLoading(_ on: Bool) {}
+
+        /// Your loading UI, laid OVER the form's view, never instead of it: the form keeps loading under it.
+        /// A full-screen form has no Close of its own while it loads, so the overlay carries one.
+        private func showLoading(_ on: Bool) {
+            guard on else {
+                loadingOverlay?.removeFromSuperview()
+                loadingOverlay = nil
+                return
+            }
+            guard loadingOverlay == nil, let controller else { return }
+            let overlay = UIView(frame: .zero)
+            overlay.backgroundColor = .systemBackground
+            let spinner = UIActivityIndicatorView(style: .large)
+            spinner.translatesAutoresizingMaskIntoConstraints = false
+            spinner.startAnimating()
+            overlay.addSubview(spinner)
+            NSLayoutConstraint.activate([
+                spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+                spinner.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+            ])
+            if presentedForm != nil {
+                let close = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in
+                    self?.controller?.dispose()
+                })
+                close.setTitle("Close", for: .normal)
+                close.translatesAutoresizingMaskIntoConstraints = false
+                overlay.addSubview(close)
+                NSLayoutConstraint.activate([
+                    close.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 8),
+                    close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -8),
+                ])
+            }
+            let parent: UIView = presentedForm?.view ?? controller.formView
+            overlay.frame = parent.bounds
+            overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            parent.addSubview(overlay)
+            loadingOverlay = overlay
+        }
+
         private func openDestination(_ creative: Creative) -> Bool {
             false
         } // true when it opened
     }
 
+    // swiftformat:enable all
+    // README-END: quick-start
+
     #if canImport(SwiftUI)
         // Scenario: README "Lead Generation forms" / "Quick start" / "SwiftUI": the listing as in the README,
         // without its import lines.
+        // README-BEGIN: swiftui
+        // swiftformat:disable all
+
         /// An inline form inside a SwiftUI hierarchy. Keep the controller in an object that outlives the
         /// view (a model or view model): releasing the controller tears the form down.
         struct InlineLeadForm: UIViewRepresentable {
@@ -786,6 +848,8 @@ final class ConsentAwareValues: LeadFormValueProvider {
         func presentLeadForm(_ controller: LeadFormController, from host: UIViewController) {
             host.present(controller.formViewController, animated: true)
         }
+        // swiftformat:enable all
+        // README-END: swiftui
     #endif
 
     // Scenario: README "Lead Generation forms" / "Step 7": your own back control.
@@ -794,12 +858,3 @@ final class ConsentAwareValues: LeadFormValueProvider {
         controller?.handleBack() == true
     }
 #endif
-
-// The README's "### Quick start" listing is compiled from the copy between these markers, and
-// `ReadmeListingTests` fails when the two differ (imports, comments and whitespace aside). The copy
-// is empty until the README carries that section; it is regenerated from the README, never edited
-// by hand. The SwiftUI block follows the same rule.
-// README-BEGIN: quick-start
-// README-END: quick-start
-// README-BEGIN: swiftui
-// README-END: swiftui

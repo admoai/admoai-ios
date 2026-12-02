@@ -1863,8 +1863,8 @@ The dependency line, with the version that contains the form:
 
 An app-setup function that opts in, and one class that does the rest: request, render, prepare,
 handle the tap, show the form, give the viewer a way out, and handle the delegate. The `render`,
-`hideCreative`, `showLoading` and `openDestination` stubs at the bottom stand for your own UI. The
-retry offer and the inline close control are real code. The listing compiles as written. The steps
+`hideCreative` and `openDestination` stubs at the bottom stand for your own UI. The
+retry offer, the loading UI and the inline close control are real code. The listing compiles as written. The steps
 below explain each part.
 
 - **One `AdMoai` for the whole app.** `AdMoai` is a struct, but every copy shares the opt-in, the
@@ -1941,6 +1941,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
     private var closeButton: UIButton?
     private var presentedForm: UIViewController?
     private var retryAlert: UIAlertController?
+    private var loadingOverlay: UIView?
 
     init(ads: AppAds, presenter: UIViewController, container: UIView) {
         self.ads = ads
@@ -2001,7 +2002,15 @@ final class LeadFormHost: LeadFormControllerDelegate {
             }
             return
         }
-        guard inlineForm == nil, presentedForm == nil else { return }
+        guard inlineForm == nil, presentedForm == nil else {
+            // The form is already up. After a retryable failure whose offer could not be shown
+            // (the form was off screen), the tap retries.
+            if case .failed(_, retryable: true) = controller.state, retryAlert == nil {
+                showLoading(true)
+                controller.retry()
+            }
+            return
+        }
         controller.open()                            // first: it can end the form at once
 
         switch controller.state {
@@ -2046,7 +2055,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
         case .failed(_, retryable: true):
             showLoading(false)
             if inlineForm != nil || presentedForm != nil {
-                offerRetry(for: controller)          // on screen; before a tap, the tap itself retries
+                offerRetry(for: controller)          // only while on screen; before a tap, the tap retries
             }
         case .failed(_, retryable: false), .expired:
             closeForm(controller)
@@ -2069,8 +2078,12 @@ final class LeadFormHost: LeadFormControllerDelegate {
     // MARK: The way out
 
     /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
+    /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
+    /// presenting anything else. Otherwise nothing is shown, and the next tap retries.
     private func offerRetry(for controller: LeadFormController) {
-        guard retryAlert == nil, let host = presentedForm ?? presenter else { return }
+        guard retryAlert == nil, controller.formView.window != nil,
+              let host = presentedForm ?? presenter,
+              host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
         let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
             self?.retryAlert = nil
@@ -2081,8 +2094,10 @@ final class LeadFormHost: LeadFormControllerDelegate {
             self?.retryAlert = nil
             controller.dispose()
         })
-        retryAlert = alert
         host.present(alert, animated: true)
+        if host.presentedViewController === alert {
+            retryAlert = alert                       // never keep an alert that was not presented
+        }
     }
 
     private func withdrawRetryOffer() {
@@ -2113,7 +2128,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
         withdrawRetryOffer()
         closeButton?.removeFromSuperview()
         inlineForm?.removeFromSuperview()
-        presentedForm?.dismiss(animated: true)
+        presentedForm?.presentingViewController?.dismiss(animated: true)   // the form, not an alert above it
         closeButton = nil
         inlineForm = nil
         presentedForm = nil
@@ -2129,7 +2144,44 @@ final class LeadFormHost: LeadFormControllerDelegate {
 
     private func render(_ creative: Creative) {}
     private func hideCreative() {}
-    private func showLoading(_ on: Bool) {}
+
+    /// Your loading UI, laid OVER the form's view, never instead of it: the form keeps loading under it.
+    /// A full-screen form has no Close of its own while it loads, so the overlay carries one.
+    private func showLoading(_ on: Bool) {
+        guard on else {
+            loadingOverlay?.removeFromSuperview()
+            loadingOverlay = nil
+            return
+        }
+        guard loadingOverlay == nil, let controller else { return }
+        let overlay = UIView(frame: .zero)
+        overlay.backgroundColor = .systemBackground
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        overlay.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(equalTo: overlay.centerXAnchor),
+            spinner.centerYAnchor.constraint(equalTo: overlay.centerYAnchor),
+        ])
+        if presentedForm != nil {
+            let close = UIButton(type: .system, primaryAction: UIAction { [weak self] _ in
+                self?.controller?.dispose()
+            })
+            close.setTitle("Close", for: .normal)
+            close.translatesAutoresizingMaskIntoConstraints = false
+            overlay.addSubview(close)
+            NSLayoutConstraint.activate([
+                close.topAnchor.constraint(equalTo: overlay.safeAreaLayoutGuide.topAnchor, constant: 8),
+                close.trailingAnchor.constraint(equalTo: overlay.trailingAnchor, constant: -8),
+            ])
+        }
+        let parent: UIView = presentedForm?.view ?? controller.formView
+        overlay.frame = parent.bounds
+        overlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        parent.addSubview(overlay)
+        loadingOverlay = overlay
+    }
     private func openDestination(_ creative: Creative) -> Bool { false }   // true when it opened
 }
 ```
@@ -2271,11 +2323,10 @@ was chosen for the previous user.
 
 That is `creativeTapped` in the Quick start. A tap on a form in a retryable failure retries it.
 
-**Never hide the form's view while it loads.** iOS reports the form visible from the view itself
-(in a window, app in the foreground, not hidden, alpha above 0), so a view covered by your loading
-UI still counts. If the form is ready but its view is not on screen for 30 seconds, the state
-becomes `.failed("temporary_failure", retryable: true)`; `retry()` shows it again. There is no
-`setVisible` on iOS (Android and Flutter have one).
+**Never hide the form's view while it loads.** iOS detects visibility itself: a ready form shows as
+soon as its view is on screen (in a window, app in the foreground, not hidden, alpha above 0), so a
+view covered by your loading UI still counts. There is no not-shown failure on iOS (Android and
+Flutter have one, because there the app reports visibility), and no `setVisible`.
 
 ### Step 5: values
 
@@ -2324,7 +2375,7 @@ The delegate hears every change of `controller.state` (`LeadFormState`).
 | `preparing` | the creative | nothing |
 | `prepared` | the creative | nothing; `open()` activates it |
 | `activating` | your loading UI over the form's view | keep it |
-| `readyToShow` | your loading UI over the form's view | nothing: the form is ready but its view is not reported visible yet. Never hide the view. After 30 seconds without it the state is `failed("temporary_failure", retryable: true)` |
+| `readyToShow` | your loading UI over the form's view | nothing: the form is ready and shows as soon as its view is on screen. Never hide the view |
 | `visible` | the form (the view is in a window, the app is in the foreground, not hidden, alpha above 0) | hide your loading UI |
 | `submitting` | the form, sending | nothing. If the send fails (`submit_failed`) the form shows its own error and goes back to `visible`; your app is not told |
 | `submitted(leadId:submittedAt:)` | the confirmation | nothing required; the lead was accepted at `submittedAt` |
@@ -2337,12 +2388,17 @@ The delegate hears every change of `controller.state` (`LeadFormState`).
 
 - **Full screen.** The form draws its own Close and "Not now" on its first stage and on the
   confirmation. While it loads, and on a failure, your loading UI and your retry offer must offer
-  Close too. The listing's `showLoading` is a stub: give your loading UI a Close that calls
-  `dispose()`. The listing's retry offer is real code: a `UIAlertController` with Retry and Close,
-  presented from `presentedForm ?? presenter`, so it is visible above the full-screen modal.
+  Close too. The listing's `showLoading(_:)` is real code and the one entry point for your loading UI:
+  a `UIView` overlay with a `UIActivityIndicatorView` and, for a full-screen form, a Close
+  `UIButton` that calls `dispose()`, laid over the form and removed on `.visible` or when the form
+  is removed. The listing's retry offer is real code: a `UIAlertController` with Retry and Close,
+  presented from `presentedForm ?? presenter`, so it is visible above the full-screen modal. It is
+  shown only while the form's view is in a window, from a presenter whose view is in a window and
+  that is not presenting anything else; otherwise nothing is shown and the next tap retries.
 - **Inline.** The form draws no Close while it loads or on its middle stages, so your app provides a
   close control that calls `dispose()`. The listing adds a `UIButton` over the form in
-  `addCloseControl()` and removes it in `removeForm`. The retry offer is the same alert, presented
+  `addCloseControl()` and removes it in `removeForm`. On the first stage and on the confirmation the
+  form's own Close is also there, and the app's control may hide then. The retry offer is the same alert, presented
   from `presenter`.
 - **Final failure, expiry and an SDK dispose** close and remove the form (`closeForm`, `removeForm`).
 
@@ -2423,7 +2479,8 @@ never show the code to the viewer. Log it to understand what happened.
 - `expired` is never a failure: it is the `.expired` state.
 - A code the catalog marks final is never retryable, whatever the page says.
 - Deadlines count foreground time: a viewer who leaves the app mid-load does not come back to a
-  failure. The 15 minutes of the form's life are not paused.
+  failure from the SDK's own deadlines. A page load the system cut while the app was away can still
+  fail retryably. The 15 minutes of the form's life are not paused.
 - A retry of a form the viewer never opened may wait for a free background slot (Step 3); the state
   stays `.failed` until it starts. A tap retries it at once.
 - The SDK logs a warning through your `SDKConfig` logger when it refuses to create a form
@@ -2433,8 +2490,9 @@ never show the code to the viewer. Log it to understand what happened.
 ### Journey Lead Forms
 
 A Journey screen can be a Lead Generation creative. Its creative carries the same
-`interactiveExperience`, and you handle it with the same steps as any Lead Generation ad. The viewer
-submitting the form counts as that screen's interaction.
+`interactiveExperience`, and you handle it with the same steps as any Lead Generation ad. Form events never complete a
+Journey. Keep your Journey integration as it is (the same `sessionId`, the same beacons): sending
+the form is not the Journey's completion event.
 
 ### Platform notes
 
@@ -2472,7 +2530,7 @@ submitting the form counts as that screen's interaction.
 5. Implement all three delegate methods.
 6. On `.disposed`, remove the form's view and drop the controller.
 7. Request a new ad after a close.
-8. Give the viewer a way out in every state: a retry offer over the form with Retry and Close, and a close control for an inline form.
+8. Give the viewer a way out in every state: a retry offer over the form with Retry and Close, a loading UI with a Close for a full-screen form (`showLoading(_:)` in the listing), and a close control for an inline form.
 9. Keep a strong reference to the controller while the creative is on screen.
 10. Use the app's one `AdMoai`.
 
