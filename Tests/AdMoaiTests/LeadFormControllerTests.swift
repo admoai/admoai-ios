@@ -1747,7 +1747,7 @@ extension LeadFormControllerTests {
         #expect(next.controller.state == .preparing)
     }
 
-    // MARK: Foreground time, refused answers, reload silence, visible bound
+    // MARK: Foreground time, refused answers, reload silence, handshake clocks
 
     private final class Counter {
         var value = 0
@@ -1779,23 +1779,6 @@ extension LeadFormControllerTests {
         h.scheduler.advance(ms: 9999)
         #expect(h.controller.state == .preparing)
         h.scheduler.advance(ms: 1)
-        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
-    }
-
-    // Scenario 60
-    @Test func theVisibleDeadlineAlsoPausesInTheBackground() {
-        let h = Harness()
-        Self.reachReadyToShow(h)
-        #expect(h.scheduler.running == [LeadFormBridge.Limits.visibleTimeoutMs])
-        h.scheduler.advance(ms: 12000)
-        h.monotonic.ns += 12_000_000_000
-        h.controller.appDidEnterBackground()
-        h.scheduler.advance(ms: 120_000)
-        h.monotonic.ns += 120_000_000_000
-        #expect(h.controller.state == .readyToShow)
-        h.controller.appWillEnterForeground()
-        #expect(h.scheduler.running == [18000])
-        h.scheduler.advance(ms: 18000)
         #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
     }
 
@@ -1893,63 +1876,26 @@ extension LeadFormControllerTests {
     }
 
     // Scenario 63
-    @Test func aFormThatIsReadyButNeverShownFailsRetryablyAndRetryShowsItWithoutReloading() {
+    @Test func aReadyFormWhoseViewComesBackOnScreenIsVisibleAtOnceWithNoFailure() {
         let h = Harness()
         Self.reachReadyToShow(h)
         #expect(h.controller.state == .readyToShow)
-        #expect(h.scheduler.running == [30000])
-        h.scheduler.advance(ms: 29999)
-        #expect(h.controller.state == .readyToShow)
-        h.scheduler.advance(ms: 1)
-        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
-        h.controller.retry()
-        #expect(h.controller.state == .readyToShow)
-        #expect(h.transport.loads.count == 1, "the page is alive: nothing is reloaded")
-        #expect(h.scheduler.running == [30000], "the visible clock starts again")
+        #expect(h.scheduler.running.isEmpty, "nothing counts the time the view is off screen")
+        h.scheduler.advance(ms: 10 * LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(h.controller.state == .readyToShow, "however long it waits, it does not fail")
         h.controller.surfaceDidBecomeVisible()
         #expect(h.controller.state == .visible)
         #expect(h.sentTypes.last == "became_visible")
-        #expect(h.scheduler.running.isEmpty, "the first became_visible stops it")
-    }
-
-    // Scenario 63
-    @Test func aRetryWhileTheSurfaceIsAlreadyShownGoesVisibleAtOnce() {
-        let h = Harness()
-        Self.reachReadyToShow(h)
-        h.scheduler.advance(ms: 30000)
-        h.controller.surfaceDidBecomeVisible()
-        #expect(h.controller.state == .failed(errorCode: "temporary_failure", retryable: true))
-        h.controller.retry()
-        #expect(h.controller.state == .visible)
-        #expect(h.sentTypes.last == "became_visible")
-        #expect(h.scheduler.running.isEmpty)
-    }
-
-    // Scenario 63
-    @Test func aFormWhoseSurfaceIsAlreadyShownWhenItIsReadyStartsNoVisibleClock() {
-        let h = Harness()
-        h.controller.open()
-        h.bridgeReady()
-        h.prepared()
-        h.activated()
-        h.controller.surfaceDidBecomeVisible()
-        h.runtime("prefill_applied")
-        #expect(h.controller.state == .visible)
-        #expect(h.scheduler.running.isEmpty)
+        #expect(!h.recorder.states.contains {
+            if case .failed = $0 {
+                true
+            } else {
+                false
+            }
+        })
     }
 
     // Scenario 64
-    @Test func aFormNotShownInTimeWhoseRendererWasLostIsReloadedOnRetry() {
-        let h = Harness()
-        Self.reachReadyToShow(h)
-        h.scheduler.advance(ms: 30000)
-        h.transport.onLoadFailed?(.rendererLost)
-        h.controller.retry()
-        #expect(h.transport.loads.count == 2, "the page is gone, so retry loads it again")
-        #expect(h.controller.state == .preparing)
-    }
-
-    // Scenario 65
     @Test func aNeverOpenedFormThePageBroughtBackTakesAHiddenSlotAgain() {
         let box = InteractiveExperienceBox()
         let a = Harness(box: box)
@@ -1974,7 +1920,7 @@ extension LeadFormControllerTests {
         #expect(d.controller.state == .preparing)
     }
 
-    // Scenario 65
+    // Scenario 64
     @Test func aRecoveredNeverOpenedFormWithAFreeSlotCountsAgainstTheBound() {
         let box = InteractiveExperienceBox()
         let a = Harness(box: box)

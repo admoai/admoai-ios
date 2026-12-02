@@ -63,4 +63,4 @@ Feature: The form runs in a locked-down web view that talks only through the bri
 
   Scenario: The surface denies what the form never needs
     When the page asks for the camera, the microphone or the viewer's location, opens a script dialog, or the viewer long-presses a link
-    Then media capture and location are refused, every dialog is answered at once with its refusing answer, and no link preview, context menu or callout appears
+    Then media capture and location are refused without a prompt on every iOS version the SDK supports, every dialog is answered at once with its refusing answer, the page cannot restore any of them, and the long-press callout is turned off on links and images even under the form's own style-src 'self' policy

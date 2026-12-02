@@ -41,10 +41,10 @@ import Testing
             }
 
             /// Loads `html` as if served from `base`, then waits for the page to say it ran.
-            func load(_ html: String, base: URL = SecureFormWebViewTests.launch) async {
+            func load(_ html: String, head: String = "", base: URL = SecureFormWebViewTests.launch) async {
                 surface.expectLoad(of: base)
                 surface.webView.loadHTMLString(
-                    "<html><body>\(html)<script>window.__ready = true;</script></body></html>",
+                    "<html><head>\(head)</head><body>\(html)<script>window.__ready = true;</script></body></html>",
                     baseURL: base
                 )
                 await SecureFormWebViewTests.wait { await (self.evaluate("window.__ready === true") as? Bool) == true }
@@ -443,15 +443,59 @@ import Testing
         }
 
         // Scenario 14
-        @Test func aLongPressOnALinkOrImageOffersNoCallout() async {
+        @Test func aLongPressOnALinkOrImageOffersNoCalloutUnderTheFormsOwnPolicy() async {
             let h = Harness()
-            await h.load("<a id='a' href='https://forms.example.invalid/privacy'>privacy</a><img id='i'>")
-            let styled = await h.evaluate("""
-            Array.from(document.querySelectorAll('style')).some(function (style) {
-              return style.textContent.indexOf('-webkit-touch-callout: none') >= 0;
-            })
-            """)
-            #expect(styled as? Bool == true)
+            let policy = "<meta http-equiv=\"Content-Security-Policy\" "
+                + "content=\"default-src 'self'; style-src 'self'; script-src 'self' 'unsafe-inline'\">"
+            await h.load(
+                "<a id='a' href='https://forms.example.invalid/privacy'>privacy</a><img id='i'>",
+                head: policy
+            )
+            // -webkit-touch-callout exists only in iOS WebKit; the macOS engine drops the property.
+            #if os(iOS)
+                #expect(await h.evaluate(
+                    "getComputedStyle(document.querySelector('a')).webkitTouchCallout === 'none'"
+                ) as? Bool == true)
+                #expect(await h.evaluate(
+                    "getComputedStyle(document.querySelector('img')).webkitTouchCallout === 'none'"
+                ) as? Bool == true)
+            #endif
+        }
+
+        // Scenario 14
+        @available(iOS 15.0, macOS 12.0, *)
+        @Test func cameraAndMicrophoneRequestsAreRefusedByThePageSideOverrideAndCannotBeRestored() async {
+            let h = Harness()
+            await h.load("")
+            #expect(await h.evaluate("!!navigator.mediaDevices") as? Bool == true, "a secure context has mediaDevices")
+            let outcome = try? await h.surface.webView.callAsyncJavaScript(
+                """
+                try {
+                  await navigator.mediaDevices.getUserMedia({ audio: true, video: true });
+                  return 'granted';
+                } catch (error) { return error.name; }
+                """,
+                arguments: [:], in: nil, contentWorld: .page
+            )
+            #expect(outcome as? String == "NotAllowedError")
+            #expect(await h.evaluate("""
+            (function () {
+              var original = navigator.mediaDevices.getUserMedia;
+              try { navigator.mediaDevices.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
+              try { MediaDevices.prototype.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
+              var d = Object.getOwnPropertyDescriptor(navigator.mediaDevices, 'getUserMedia');
+              var p = Object.getOwnPropertyDescriptor(MediaDevices.prototype, 'getUserMedia');
+              return navigator.mediaDevices.getUserMedia === original
+                && d.writable === false && d.configurable === false
+                && p.writable === false && p.configurable === false;
+            })()
+            """) as? Bool == true)
+            #expect(await h.evaluate("""
+            (function () {
+              var d = Object.getOwnPropertyDescriptor(Geolocation.prototype, 'getCurrentPosition');
+              return d.writable === false && d.configurable === false;
+            })()
+            """) as? Bool == true)
         }
     }
 #endif

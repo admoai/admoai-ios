@@ -417,9 +417,6 @@ enum LeadFormBridge {
         static let preparedTimeoutMs = 30000
         static let activatedTimeoutMs = 30000
         static let prefillAppliedTimeoutMs = 5000
-        /// How long a form that is ready may wait for its surface to be shown (the first
-        /// `became_visible`), in foreground time. Not a handshake clock: the page is not at fault.
-        static let visibleTimeoutMs = 30000
         /// The error code a handshake that ran out of time ends with; it is retryable.
         static let handshakeTimeoutErrorCode = "temporary_failure"
 

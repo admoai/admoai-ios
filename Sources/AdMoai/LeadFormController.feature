@@ -308,15 +308,10 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
     When the old page speaks before the new page commits
     Then nothing it says is answered, and the new page is answered once it commits
 
-  Scenario: A form that is ready but never shown fails retryably and retry shows it again
-    Given the form is ready to show and its surface is not shown within 30 seconds of foreground time
-    When the app retries
-    Then the form is ready to show again without loading the page, and it is visible as soon as the surface is shown
-
-  Scenario: A form that was not shown in time and lost its page reloads on retry
-    Given the form failed for not being shown and its web content process then ended
-    When the app retries
-    Then the page is loaded again
+  Scenario: A ready form whose view comes back on screen is shown at once
+    Given the form is ready to show while its view is off screen
+    When the view comes back on screen
+    Then the form is visible and never failed for not having been shown
 
   Scenario: A never-opened form the page brought back holds a hidden-form slot
     Given a form failed in the background and its page then recovered by itself

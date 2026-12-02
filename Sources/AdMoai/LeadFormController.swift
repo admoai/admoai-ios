@@ -198,16 +198,12 @@ public final class LeadFormController {
     private var isDisposed = false
     /// The handshake step the page is being waited on for, and its clock. Only one runs at a time.
     private var handshake: (deadline: LeadFormBridge.HandshakeDeadline, clock: PausableClock)?
-    /// How long the form may stay `readyToShow` before its surface is first shown, in foreground time.
-    private var visibleClock: PausableClock?
     /// The app is in the background: foreground-only clocks are paused.
     private var appInBackground = false
     /// A retry that reloads the page started, and its new main frame has not committed yet: whatever
     /// the old page still says is ignored.
     private var awaitingCommit = false
     private var loggedSilencedMessage = false
-    /// The failure was the surface not being shown in time, with the page alive: retry re-shows it.
-    private var retryShowsInPlace = false
     /// A `website_cta` link was handed to the delegate: only then can its click count.
     private var websiteLinkHandedOver = false
 
@@ -362,14 +358,6 @@ public final class LeadFormController {
             loggedSilencedMessage = false
             set(.preparing)
             loadPage()
-        } else if retryShowsInPlace {
-            // The page is alive and already activated; only the surface was never shown. Show it
-            // again without loading anything.
-            retryShowsInPlace = false
-            set(.readyToShow)
-            if surfaceVisible {
-                showIfReady()
-            }
         } else if retryIsActivation {
             retryIsActivation = false
             sendActivate()
@@ -387,7 +375,6 @@ public final class LeadFormController {
         activated = false
         prefillStarted = false
         retryIsActivation = false
-        retryShowsInPlace = false
         pageThinksVisible = false
     }
 
@@ -457,7 +444,7 @@ public final class LeadFormController {
         clock.timer = scheduler.schedule(afterMs: clock.remainingMs, clock.fire)
     }
 
-    /// The app went to the background: the handshake and visible clocks stop where they are. The
+    /// The app went to the background: the handshake clock stops where they are. The
     /// descriptor's expiry does not pause.
     func appDidEnterBackground() {
         guard !isDisposed, !appInBackground else { return }
@@ -465,10 +452,6 @@ public final class LeadFormController {
         if var running = handshake {
             pause(&running.clock)
             handshake = running
-        }
-        if var running = visibleClock {
-            pause(&running)
-            visibleClock = running
         }
     }
 
@@ -479,10 +462,6 @@ public final class LeadFormController {
         if var running = handshake {
             resume(&running.clock)
             handshake = running
-        }
-        if var running = visibleClock {
-            resume(&running)
-            visibleClock = running
         }
     }
 
@@ -505,8 +484,6 @@ public final class LeadFormController {
     private func stopClocks() {
         handshake?.clock.timer?.cancel()
         handshake = nil
-        visibleClock?.timer?.cancel()
-        visibleClock = nil
     }
 
     /// The page did not answer in time: the form failed, and `retry()` loads the page again.
@@ -516,28 +493,6 @@ public final class LeadFormController {
         logger.warning("Lead form page missed the \(deadline.key, privacy: .public) deadline")
         retryIsReload = true
         retryIsActivation = false
-        set(.failed(
-            errorCode: LeadFormBridge.Limits.handshakeTimeoutErrorCode,
-            retryable: LeadFormBridge.Limits.handshakeOutcomeRetryable
-        ))
-    }
-
-    private func startVisibleClock() {
-        visibleClock?.timer?.cancel()
-        visibleClock = startPausable(timeoutMs: LeadFormBridge.Limits.visibleTimeoutMs) { [weak self] in
-            self?.visibleExpired()
-        }
-    }
-
-    /// The surface was not shown in time: the form failed retryably, and `retry()` shows it again
-    /// (the page is alive; nothing is reloaded unless its renderer is lost meanwhile).
-    private func visibleExpired() {
-        guard !isDisposed, state == .readyToShow, visibleClock != nil else { return }
-        visibleClock = nil
-        logger.warning("Lead form was ready but its surface was not shown in time")
-        retryIsReload = false
-        retryIsActivation = false
-        retryShowsInPlace = true
         set(.failed(
             errorCode: LeadFormBridge.Limits.handshakeTimeoutErrorCode,
             retryable: LeadFormBridge.Limits.handshakeOutcomeRetryable
@@ -622,8 +577,6 @@ public final class LeadFormController {
     /// hides the surface from that callback produces a `became_hidden` the page can accept.
     private func showIfReady() {
         guard state == .readyToShow else { return }
-        visibleClock?.timer?.cancel()
-        visibleClock = nil
         hasBeenVisible = true
         pageThinksVisible = true
         send(.becameVisible)
@@ -706,7 +659,6 @@ public final class LeadFormController {
             if case .failed(_, retryable: true) = state {
                 // A retryable failure from the page: its renderer is gone too, so retry must reload.
                 retryIsReload = true
-                retryShowsInPlace = false
             } else if activated {
                 set(.failed(errorCode: "renderer_gone", retryable: false))
             } else if [.preparing, .prepared, .activating].contains(state) {
@@ -855,7 +807,6 @@ public final class LeadFormController {
     private func resumeAfterPageRecovered() {
         retryIsReload = false
         retryIsActivation = false
-        retryShowsInPlace = false
         retryQueued = false
     }
 
@@ -940,11 +891,6 @@ public final class LeadFormController {
             optIn.hiddenFormGate.release(self)
         case .submitted:
             stopClocks()
-        case .readyToShow:
-            // Ready, and nobody has shown the surface yet: the page waits for `became_visible`.
-            if !surfaceVisible, !hasBeenVisible {
-                startVisibleClock()
-            }
         default:
             break
         }

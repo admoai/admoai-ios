@@ -260,10 +260,17 @@ import Foundation
 
         /// Defines `window.AdmoaiBridge`: `postMessage(text)` to the app, and a `message` event
         /// target (`onmessage`, `addEventListener`) the app delivers to through `__deliver`.
-        /// Makes `navigator.geolocation` answer `PERMISSION_DENIED` without ever prompting, and turns
-        /// the long-press callout off on links and images. Defined the way `AdmoaiBridge` is: frozen.
+        /// Makes `navigator.geolocation` answer `PERMISSION_DENIED` without ever prompting, makes
+        /// `getUserMedia` (standard and legacy) refuse with `NotAllowedError` without ever prompting
+        /// (the delegate denial covers iOS 15 and later; this covers 14.3 to 14.8), and turns the
+        /// long-press callout off on links and images. Defined the way `AdmoaiBridge` is: the page
+        /// cannot put its own back. The callout is set through the CSSOM, not a style element: the
+        /// form's `style-src 'self'` refuses inline style elements but not property sets.
         private static let denialsScript = """
         (function () {
+          var lock = function (target, name, value) {
+            try { Object.defineProperty(target, name, { value: value, writable: false, configurable: false }); } catch (e) {}
+          };
           try {
             var denied = { code: 1, message: 'User denied Geolocation', PERMISSION_DENIED: 1, POSITION_UNAVAILABLE: 2, TIMEOUT: 3 };
             var refuse = function (success, failure) {
@@ -274,14 +281,41 @@ import Foundation
               watchPosition: function (success, failure) { refuse(success, failure); return 0; },
               clearWatch: function () {}
             });
-            Object.defineProperty(navigator, 'geolocation', { value: geolocation, writable: false, configurable: false });
+            if (window.Geolocation && Geolocation.prototype) {
+              ['getCurrentPosition', 'watchPosition', 'clearWatch'].forEach(function (name) {
+                lock(Geolocation.prototype, name, geolocation[name]);
+              });
+            }
+            lock(navigator, 'geolocation', geolocation);
           } catch (e) {}
-          var addStyle = function () {
-            var style = document.createElement('style');
-            style.textContent = 'a, img { -webkit-touch-callout: none !important; }';
-            (document.head || document.documentElement).appendChild(style);
+          try {
+            var refuseMedia = function () {
+              return Promise.reject(new DOMException('Permission denied', 'NotAllowedError'));
+            };
+            if (navigator.mediaDevices) {
+              if (window.MediaDevices && MediaDevices.prototype) { lock(MediaDevices.prototype, 'getUserMedia', refuseMedia); }
+              lock(navigator.mediaDevices, 'getUserMedia', refuseMedia);
+            }
+            var refuseLegacy = function (constraints, success, failure) {
+              if (typeof failure === 'function') {
+                setTimeout(function () { try { failure(new DOMException('Permission denied', 'NotAllowedError')); } catch (e) {} }, 0);
+              }
+            };
+            ['getUserMedia', 'webkitGetUserMedia'].forEach(function (name) {
+              if (typeof navigator[name] === 'function') {
+                if (window.Navigator && Navigator.prototype) { lock(Navigator.prototype, name, refuseLegacy); }
+                lock(navigator, name, refuseLegacy);
+              }
+            });
+          } catch (e) {}
+          var noCallout = function () {
+            if (document.documentElement) {
+              document.documentElement.style.setProperty('-webkit-touch-callout', 'none');
+              return true;
+            }
+            return false;
           };
-          if (document.readyState === 'loading') { document.addEventListener('DOMContentLoaded', addStyle); } else { addStyle(); }
+          if (!noCallout()) { document.addEventListener('DOMContentLoaded', noCallout); }
         })();
         """
 

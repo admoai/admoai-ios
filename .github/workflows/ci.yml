@@ -68,6 +68,9 @@ jobs:
             # never reaches this arm): Sources/, Tests/ and Tools/ are SwiftPM targets whose files
             # can affect the build. docs/ is the generated DocC site; nothing builds from it.
             */*.md) return 1 ;;
+            # README.md is code: ReadmeListingTests compiles and compares its listing, so a
+            # README-only PR must run the build and test jobs.
+            README.md) return 1 ;;
             *.md|docs/*) return 0 ;;
             *) return 1 ;;
             esac
