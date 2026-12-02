@@ -573,3 +573,12 @@ final class NoPrefillProvider: LeadFormValueProvider {
         }
     }
 #endif
+
+// The README's "### Quick start" listing is compiled from the copy between these markers, and
+// `ReadmeListingTests` fails when the two differ (imports, comments and whitespace aside). The copy
+// is empty until the README carries that section; it is regenerated from the README, never edited
+// by hand. The SwiftUI block follows the same rule.
+// README-BEGIN: quick-start
+// README-END: quick-start
+// README-BEGIN: swiftui
+// README-END: swiftui

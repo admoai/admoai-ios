@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+    import UIKit
+#endif
 
 // MARK: - Contact values the app can hold
 
@@ -59,6 +62,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     private var live: [LiveController] = []
     /// At most `maxHiddenPreparedForms` forms prepared while never opened.
     let hiddenFormGate = HiddenFormGate()
+    /// The app is in the background, as far as this box has heard (UIKit platforms only).
+    private var appInBackground = false
+    #if canImport(UIKit)
+        private var lifecycleObservers: [NSObjectProtocol] = []
+    #endif
 
     init() {
         // The secure form surface is a WKWebView hosted in UIKit: a platform without both (macOS,
@@ -68,6 +76,52 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         #else
             supportsSecureFormView = false
         #endif
+        observeAppLifecycle()
+    }
+
+    private func observeAppLifecycle() {
+        #if canImport(UIKit)
+            // Forms count foreground time only: their deadlines pause while the app is away.
+            let center = NotificationCenter.default
+            lifecycleObservers = [
+                center.addObserver(
+                    forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.appDidEnterBackground() }
+                },
+                center.addObserver(
+                    forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
+                ) { [weak self] _ in
+                    MainActor.assumeIsolated { self?.appWillEnterForeground() }
+                },
+            ]
+        #endif
+    }
+
+    deinit {
+        #if canImport(UIKit)
+            lifecycleObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        #endif
+    }
+
+    /// Tells every live form the app went to the background.
+    @MainActor
+    func appDidEnterBackground() {
+        lock.lock()
+        appInBackground = true
+        let controllers = live.compactMap(\.controller)
+        lock.unlock()
+        controllers.forEach { $0.appDidEnterBackground() }
+    }
+
+    /// Tells every live form the app is back.
+    @MainActor
+    func appWillEnterForeground() {
+        lock.lock()
+        appInBackground = false
+        let controllers = live.compactMap(\.controller)
+        lock.unlock()
+        controllers.forEach { $0.appWillEnterForeground() }
     }
 
     /// Whether this platform can show the secure form view. Settable so tests can exercise the
@@ -135,7 +189,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         }
         live.removeAll { $0.controller == nil }
         live.append(LiveController(controller: controller))
+        let inBackground = appInBackground
         lock.unlock()
+        if inBackground {
+            controller.appDidEnterBackground()
+        }
     }
 
     /// The app switched or cleared its user: forms and lookups prepared for the old one end.
@@ -153,6 +211,15 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         let controllers = live.compactMap(\.controller)
         live.removeAll()
         return controllers
+    }
+
+    /// Disposes every live controller before it returns. Main actor only: the disposal itself is.
+    @MainActor
+    func userDidChangeNow() {
+        lock.lock()
+        let controllers = advanceGenerationLocked()
+        lock.unlock()
+        controllers.forEach { $0.dispose() }
     }
 
     /// Disposes on the main actor, outside the lock.
@@ -217,12 +284,91 @@ public struct LeadGenerationExperience: Equatable {
     public let prefillAttributeKeys: [StandardAttributeKey]
     /// Never public and never printed: it authorises opening this form instance.
     let preparationToken: String
+    /// When `expiresAt` falls on the device's monotonic clock (nanoseconds, see ``MonotonicClock``),
+    /// worked out when the descriptor was decoded from how long it had to live then, so a device
+    /// clock that is wrong or changes while the form waits neither expires a good form nor keeps a
+    /// lapsed one. `nil` for a descriptor not decoded from a response: `expiresAt` is then compared
+    /// to the device's clock. Not part of the descriptor's identity.
+    var deadlineMonotonicNs: UInt64?
+
+    public static func == (lhs: LeadGenerationExperience, rhs: LeadGenerationExperience) -> Bool {
+        lhs.formId == rhs.formId
+            && lhs.preparedVersionId == rhs.preparedVersionId
+            && lhs.formInstanceId == rhs.formInstanceId
+            && lhs.launchUrl == rhs.launchUrl
+            && lhs.expiresAt == rhs.expiresAt
+            && lhs.prefillAttributeKeys == rhs.prefillAttributeKeys
+            && lhs.preparationToken == rhs.preparationToken
+    }
 
     /// The URL the SDK opens the form at, for scenario runners that assert it is well formed.
     /// Never call it in an app: the form is opened by the SDK, not by the app.
     @_spi(Testing)
     public var launchUrlForTesting: URL {
         launchUrl
+    }
+}
+
+// MARK: - Monotonic time
+
+/// A reading of the device's monotonic clock: it never goes back and is not moved by the user
+/// changing the date or by time adjustments, and keeps counting while the device sleeps
+/// (`CLOCK_MONOTONIC_RAW` on Apple platforms, `CLOCK_BOOTTIME` on Linux).
+enum MonotonicClock {
+    static func nowNs() -> UInt64 {
+        #if canImport(Darwin)
+            return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)
+        #else
+            var spec = timespec()
+            clock_gettime(CLOCK_BOOTTIME, &spec)
+            return UInt64(spec.tv_sec) * 1_000_000_000 + UInt64(spec.tv_nsec)
+        #endif
+    }
+}
+
+/// When a decision response arrived, on three clocks: the server's (its `Date` header, when it
+/// sent one), the device's wall clock, and the device's monotonic one. A deadline the response
+/// carries is how long after the response arrived it falls, so it can be placed on the monotonic
+/// clock whatever the device's wall clock says.
+struct ServerTimeAnchor: Equatable {
+    static let userInfoKey = CodingUserInfoKey(rawValue: "com.admoai.serverTimeAnchor")!
+
+    let serverDate: Date?
+    let deviceDate: Date
+    let monotonicNs: UInt64
+
+    /// Anchors a response that arrived now. `dateHeader` is the response's HTTP `Date`.
+    static func capture(dateHeader: String?, deviceDate: Date = Date(), monotonicNs: UInt64 = MonotonicClock.nowNs())
+        -> ServerTimeAnchor
+    {
+        ServerTimeAnchor(
+            serverDate: dateHeader.flatMap(parseHTTPDate),
+            deviceDate: deviceDate,
+            monotonicNs: monotonicNs
+        )
+    }
+
+    /// Where `date` falls on the monotonic clock: the anchor plus the time from the response to
+    /// `date`, measured on the server's clock when it gave one and on the device's otherwise.
+    /// Never before the clock's zero.
+    func monotonicNs(of date: Date) -> UInt64 {
+        let seconds = date.timeIntervalSince(serverDate ?? deviceDate)
+        let offset = seconds * 1_000_000_000
+        guard offset > 0 else {
+            let back = UInt64(min(-offset, Double(monotonicNs)))
+            return monotonicNs - back
+        }
+        guard offset < Double(UInt64.max - monotonicNs) else { return UInt64.max }
+        return monotonicNs + UInt64(offset)
+    }
+
+    /// RFC 1123, the form HTTP uses for `Date` (`Tue, 01 Dec 2026 10:00:00 GMT`).
+    static func parseHTTPDate(_ text: String) -> Date? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+        return formatter.date(from: text.trimmingCharacters(in: .whitespaces))
     }
 }
 
@@ -281,12 +427,19 @@ extension InteractiveExperience {
 
     /// Total reader of a creative's `interactiveExperience` key: never throws. Absent or null is
     /// `nil`; anything present but unusable is ``unsupported(type:)``.
-    static func read<K: CodingKey>(from container: KeyedDecodingContainer<K>, forKey key: K) -> InteractiveExperience? {
+    ///
+    /// - Parameter anchor: what time it was, on the server's clock and the device's monotonic one,
+    ///   when the response arrived; the descriptor's deadline is placed on the monotonic clock from it.
+    static func read<K: CodingKey>(
+        from container: KeyedDecodingContainer<K>,
+        forKey key: K,
+        anchor: ServerTimeAnchor? = nil
+    ) -> InteractiveExperience? {
         guard container.contains(key), (try? container.decodeNil(forKey: key)) != true else { return nil }
         guard let wire = try? container.decode(Wire.self, forKey: key),
               let type = wire.type else { return .unsupported(type: nil) }
         guard type == leadGenerationType,
-              let experience = wire.leadGeneration() else { return .unsupported(type: type) }
+              let experience = wire.leadGeneration(anchor: anchor) else { return .unsupported(type: type) }
         return .leadGeneration(experience)
     }
 
@@ -322,7 +475,7 @@ extension InteractiveExperience {
                     .filter { seen.insert($0).inserted }
         }
 
-        func leadGeneration() -> LeadGenerationExperience? {
+        func leadGeneration(anchor: ServerTimeAnchor?) -> LeadGenerationExperience? {
             guard let formId, !formId.isEmpty,
                   let preparedVersionId, !preparedVersionId.isEmpty,
                   let formInstanceId, !formInstanceId.isEmpty,
@@ -338,7 +491,8 @@ extension InteractiveExperience {
                 launchUrl: url,
                 expiresAt: date,
                 prefillAttributeKeys: prefillAttributeKeys,
-                preparationToken: preparationToken
+                preparationToken: preparationToken,
+                deadlineMonotonicNs: anchor?.monotonicNs(of: date)
             )
         }
 
@@ -373,6 +527,16 @@ public extension AdMoai {
     /// Opts out: requests stop declaring support and the provider is released.
     func disableInteractiveExperiences() {
         interactiveExperienceBox.set(nil)
+    }
+
+    /// Ends every Lead Generation form this SDK has live, the way a user change does: every live
+    /// form is disposed before it returns; each delegate hears ``LeadFormState/disposed``, its page
+    /// is told and released, and a value lookup still in flight for it is dropped. Use it when the
+    /// viewer signs out or the screens that hold the forms go away. It does not opt the app out:
+    /// forms created afterwards work as usual.
+    @MainActor
+    func disposeAllLeadForms() {
+        interactiveExperienceBox.userDidChangeNow()
     }
 
     /// Whether this app opted in AND the platform has a secure form view.

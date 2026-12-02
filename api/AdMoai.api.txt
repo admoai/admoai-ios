@@ -36,6 +36,7 @@ AdMoai.config  property  var config: SDKConfig { get }
 AdMoai.createRequestBuilder()  method  func createRequestBuilder() -> DecisionRequestBuilder
 AdMoai.deviceConfig  property  var deviceConfig: DeviceConfig { get }
 AdMoai.disableInteractiveExperiences()  method  func disableInteractiveExperiences()
+AdMoai.disposeAllLeadForms()  method  @MainActor func disposeAllLeadForms()
 AdMoai.enableDeviceCategoryCollection()  method  mutating func enableDeviceCategoryCollection()
 AdMoai.enableInteractiveExperiences(valueProvider:)  method  func enableInteractiveExperiences(valueProvider: any LeadFormValueProvider)
 AdMoai.fireAssetTap(tracking:)  method  func fireAssetTap(tracking: Tracking)
@@ -390,6 +391,9 @@ JourneyOpt.optOut  case  case optOut
 LeadFormController  class  @MainActor final class LeadFormController
 LeadFormController.delegate  property  @MainActor weak var delegate: (any LeadFormControllerDelegate)?
 LeadFormController.dispose()  method  @MainActor func dispose()
+LeadFormController.formInstanceId  property  @MainActor var formInstanceId: String { get }
+LeadFormController.formView  property  @MainActor var formView: UIView { get }
+LeadFormController.formViewController  property  @MainActor var formViewController: UIViewController { get }
 LeadFormController.handleBack()  method  @MainActor func handleBack() -> Bool
 LeadFormController.open()  method  @MainActor func open()
 LeadFormController.prepare()  method  @MainActor func prepare()
@@ -399,7 +403,6 @@ LeadFormController.state  property  @MainActor var state: LeadFormState { get }
 LeadFormControllerDelegate  protocol  @MainActor protocol LeadFormControllerDelegate : AnyObject
 LeadFormControllerDelegate.leadFormController(_:didChange:)  method  @MainActor func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState)
 LeadFormControllerDelegate.leadFormController(_:openExternalURL:purpose:)  method  @MainActor func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose)
-LeadFormControllerDelegate.leadFormController(_:openExternalURL:purpose:)  method  @MainActor func leadFormController(_: LeadFormController, openExternalURL _: URL, purpose _: LeadFormLinkPurpose)
 LeadFormControllerDelegate.leadFormControllerDidRequestClose(_:)  method  @MainActor func leadFormControllerDidRequestClose(_ controller: LeadFormController)
 LeadFormLinkPurpose  enum  enum LeadFormLinkPurpose
 LeadFormLinkPurpose.init(rawValue:)  init  init?(rawValue: String)
@@ -425,6 +428,7 @@ LeadFormValueProvider  protocol  protocol LeadFormValueProvider : AnyObject
 LeadFormValueProvider.availableKeys  property  var availableKeys: Set<StandardAttributeKey> { get }
 LeadFormValueProvider.value(for:)  method  func value(for key: StandardAttributeKey) async -> String?
 LeadGenerationExperience  struct  struct LeadGenerationExperience
+LeadGenerationExperience.==(_:_:)  operator  static func == (lhs: LeadGenerationExperience, rhs: LeadGenerationExperience) -> Bool
 LeadGenerationExperience.customMirror  property  var customMirror: Mirror { get }
 LeadGenerationExperience.debugDescription  property  var debugDescription: String { get }
 LeadGenerationExperience.description  property  var description: String { get }

@@ -29,3 +29,7 @@ Feature: The form is told it is visible only while the viewer can see it
     Given the container is in a window that belongs to a scene
     When that scene enters the background or comes back, whatever the app as a whole is doing
     Then the controller is told the surface became hidden or visible, and a window with no scene follows the app
+
+  Scenario: The modal host is one instance per controller
+    When the app asks for the form's view controller more than once
+    Then it gets the same view controller each time, hosting the form's single view

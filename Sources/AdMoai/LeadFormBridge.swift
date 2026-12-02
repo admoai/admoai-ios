@@ -222,11 +222,6 @@ enum LeadFormErrorCode: String, CaseIterable, Equatable {
     }
 }
 
-enum ExternalURLPurpose: String, Equatable {
-    case privacyPolicy = "privacy_policy"
-    case websiteCta = "website_cta"
-}
-
 /// How the app shows the form; the wire value is the raw value.
 public enum LeadFormPresentation: String, Equatable, Sendable {
     case inline
@@ -244,7 +239,7 @@ enum RuntimeMessage: Equatable {
     case prepareFailed(code: LeadFormErrorCode, retryable: Bool)
     case fatalError(code: LeadFormErrorCode)
     case requestClose
-    case requestExternalURL(purpose: ExternalURLPurpose, url: URL)
+    case requestExternalURL(purpose: LeadFormLinkPurpose, url: URL)
     case event(name: LeadFormEvent)
     case submitting
     case submitFailed(code: LeadFormErrorCode, retryable: Bool)
@@ -392,6 +387,17 @@ enum LeadFormBridge {
         var items: [Field] = []
     }
 
+    /// One handshake clock (`bridge/handshake-deadlines.json`).
+    struct HandshakeDeadline: Equatable {
+        enum Start: String { case load, sent }
+
+        let key: String
+        let timeoutMs: Int
+        let startsWhen: Start
+        let startsAfter: [String]
+        let endsOn: [String]
+    }
+
     struct Rule: Equatable {
         let type: String
         let direction: Direction
@@ -405,6 +411,40 @@ enum LeadFormBridge {
         static let maxHiddenPreparedForms = 2
         /// How long the controller waits for the app's values before it sends `prefill`.
         static let prefillLookupTimeoutMs = 1500
+        /// How long a page may take to answer each step of the handshake before the controller gives
+        /// up on it; `handshakeDeadlines` says when each clock starts and stops.
+        static let bridgeReadyTimeoutMs = 20000
+        static let preparedTimeoutMs = 30000
+        static let activatedTimeoutMs = 30000
+        static let prefillAppliedTimeoutMs = 5000
+        /// The error code a handshake that ran out of time ends with; it is retryable.
+        static let handshakeTimeoutErrorCode = "temporary_failure"
+
+        /// The handshake clocks, as `bridge/handshake-deadlines.json` lists them. The controller
+        /// runs exactly these: a clock starts when the SDK loads the page, or sends a message in
+        /// `startsAfter`, and stops on a message in `endsOn`. Expiry is a retryable
+        /// `handshakeTimeoutErrorCode` failure whose retry reloads the page.
+        static let handshakeDeadlines: [HandshakeDeadline] = [
+            HandshakeDeadline(
+                key: "bridgeReadyTimeoutMs", timeoutMs: bridgeReadyTimeoutMs,
+                startsWhen: .load, startsAfter: [], endsOn: ["bridge_ready"]
+            ),
+            HandshakeDeadline(
+                key: "preparedTimeoutMs", timeoutMs: preparedTimeoutMs,
+                startsWhen: .sent, startsAfter: ["initialize", "retry_prepare"],
+                endsOn: ["prepared", "prepare_failed"]
+            ),
+            HandshakeDeadline(
+                key: "activatedTimeoutMs", timeoutMs: activatedTimeoutMs,
+                startsWhen: .sent, startsAfter: ["activate"], endsOn: ["activated", "prepare_failed"]
+            ),
+            HandshakeDeadline(
+                key: "prefillAppliedTimeoutMs", timeoutMs: prefillAppliedTimeoutMs,
+                startsWhen: .sent, startsAfter: ["prefill"], endsOn: ["prefill_applied"]
+            ),
+        ]
+        static let handshakeOutcomeRetryable = true
+        static let handshakeOutcomeRetry = "reload"
         /// `prefill.values` bound, in Unicode scalars: a longer value is not sent.
         static let maxPrefillValueLength = 256
         static let instanceIdPattern = "^form_instance_[0-9A-HJKMNP-TV-Z]{26}$"
@@ -753,7 +793,7 @@ private extension RuntimeMessage {
         case "request_external_url":
             if case let .url(url)? = values["url"] {
                 return .requestExternalURL(
-                    purpose: ExternalURLPurpose(rawValue: string("purpose")) ?? .privacyPolicy,
+                    purpose: LeadFormLinkPurpose(rawValue: string("purpose")) ?? .privacyPolicy,
                     url: url
                 )
             }

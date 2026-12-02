@@ -411,3 +411,85 @@ struct InteractiveExperienceTests {
         #expect(broken == 0)
     }
 }
+
+// Scenario 17: the response's `Date` anchors the form's deadline to the monotonic clock.
+extension MockNetworkTests {
+    struct InteractiveExperienceDeadlineTests {
+        private func httpDate(_ date: Date) -> String {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(secondsFromGMT: 0)
+            formatter.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            return formatter.string(from: date)
+        }
+
+        private func envelope(expiresAt: Date) -> Data {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            return Data("""
+            {"success": true, "data": [{"placement": "p", "creatives": [{
+              "contents": [], "advertiser": {"id": "a"}, "tracking": {},
+              "metadata": {"adId": "ad", "creativeId": "c", "templateId": "t", "placementId": "p", "priority": "standard"},
+              "interactiveExperience": {
+                "type": "lead_generation", "formId": "form_1",
+                "preparedVersionId": "form_version_01KG000000000000000000V002",
+                "formInstanceId": "form_instance_01KG000000000000000000N001",
+                "launchUrl": "https://forms.example.invalid/launch",
+                "preparationToken": "tok", "expiresAt": "\(iso.string(from: expiresAt))",
+                "prefillAttributeKeys": []
+              }}]}]}
+            """.utf8)
+        }
+
+        private func fetch(headers: [String: String],
+                           expiresAt: Date) async throws -> (LeadGenerationExperience, ClosedRange<UInt64>)
+        {
+            var all = ["Content-Type": "application/json"]
+            all.merge(headers) { $1 }
+            MockURLProtocol.reset(stub: .init(statusCode: 200, body: envelope(expiresAt: expiresAt), headers: all))
+            let sdk = AdMoai(config: MockURLProtocol.config(apiVersion: "2025-11-01"))
+            let request = sdk.createRequestBuilder().addPlacement(key: "p").build()
+            let before = MonotonicClock.nowNs()
+            let response = try await sdk.requestAds(request)
+            let after = MonotonicClock.nowNs()
+            guard case let .leadGeneration(experience)? = response.body.data?.first?.creatives?.first?
+                .interactiveExperience
+            else { throw URLError(.cannotParseResponse) }
+            return (experience, before ... after)
+        }
+
+        // Scenario 17
+        @Test func theServersDateAnchorsTheDeadlineNotTheDevicesClock() async throws {
+            // The device clock is 16 minutes ahead of the server's: expiresAt is 10 minutes after the
+            // server's now, so it is already in the device's past, and the form still has 10 minutes.
+            let serverNow = Date().addingTimeInterval(-960)
+            let expiresAt = Date(timeIntervalSince1970: serverNow.timeIntervalSince1970.rounded(.down) + 600)
+            let (experience, window) = try await fetch(headers: ["Date": httpDate(serverNow)], expiresAt: expiresAt)
+            let deadline = try #require(experience.deadlineMonotonicNs)
+            let remainingNs = UInt64(600 * 1_000_000_000)
+            // The header has one-second resolution: the anchor is up to a second off the true server now.
+            let slack = UInt64(1_000_000_000)
+            #expect(deadline >= window.lowerBound + remainingNs - slack)
+            #expect(deadline <= window.upperBound + remainingNs + slack)
+        }
+
+        // Scenario 17
+        @Test func aResponseWithoutADateFallsBackToTheDevicesClockAtArrival() async throws {
+            let expiresAt = Date().addingTimeInterval(600)
+            let (experience, window) = try await fetch(headers: [:], expiresAt: expiresAt)
+            let deadline = try #require(experience.deadlineMonotonicNs)
+            let slack = UInt64(2_000_000_000)
+            #expect(deadline >= window.lowerBound + 600_000_000_000 - slack)
+            #expect(deadline <= window.upperBound + 600_000_000_000 + slack)
+        }
+
+        // Scenario 17
+        @Test func anHTTPDateIsParsedAsRFC1123() {
+            #expect(
+                ServerTimeAnchor.parseHTTPDate("Tue, 01 Dec 2026 10:00:00 GMT")
+                    == Date(timeIntervalSince1970: 1_796_119_200)
+            )
+            #expect(ServerTimeAnchor.parseHTTPDate("not a date") == nil)
+        }
+    }
+}

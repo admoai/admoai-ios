@@ -232,3 +232,90 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
     When the app retries the third form
     Then it waits, still failed, until a slot frees and then retries the way its failure requires
     And a form the viewer opened retries at once, without a slot
+
+  Scenario: A form the page recovered by itself continues
+    Given the form failed retryably and the page then ran its own Try again
+    When the page says prepared, or activated, on its own
+    Then the form carries on from there and the app's retry has nothing left to do
+
+  Scenario: A website link the form could not hand over is neither opened nor counted
+    Given the form asks for the advertiser's website before any submission, or the app has no delegate
+    When the form then reports website_cta_click
+    Then no link was handed to the app and no click is fired
+    And a website_cta_click reported before its link is counted when the link reaches the app, and never if it does not
+    And a website click whose link the app received is counted even when the app disposes the form inside that callback
+
+  Scenario: A tap on a form whose background load failed retries it and opens it
+    Given a form that was never opened failed retryably
+    When the viewer taps it
+    Then it retries at once, without a hidden-form slot, and activates when prepared
+
+  Scenario: A page that stops answering the handshake fails retryably
+    Given the page never says it is ready, never finishes preparing, never activates, or never applies the prefill
+    When its deadline passes
+    Then the form fails with temporary_failure, retryable
+    And retry loads the page again in the same surface and a pending tap still activates it
+    And every answer, failure and disposal stops the clock
+
+  Scenario: A device clock that is wrong does not expire a good form
+    Given the device clock is sixteen minutes ahead of the server's
+    When the viewer taps within the form's real lifetime
+    Then the form opens
+    And a deadline passed on the monotonic clock expires it whatever the device clock says
+
+  Scenario: A tap past the deadline expires the form and tears the surface down
+    When the viewer taps after the deadline
+    Then the state is expired, the page is gone, nothing was loaded or activated
+
+  Scenario: A bridge_ready the contract refuses fails the form
+    Given the page has not been ready yet
+    When it sends a bridge_ready with a missing or unknown field
+    Then the form fails with bridge_error, not retryable, and nothing was sent
+
+  Scenario: A page that leaves the form after it loaded ends the form
+    When the loaded page tries to navigate away
+    Then the form fails with navigation_blocked, not retryable, and the surface is torn down
+
+  Scenario: A lost renderer while activating keeps the tap
+    Given the viewer tapped and the form was activating
+    When the renderer is lost and the app retries
+    Then the page loads again and the form activates when prepared
+    And once activated, a lost renderer is final
+
+  Scenario: The controller names its form instance
+    Then formInstanceId is the one of the descriptor the controller was created for
+
+  Scenario: The app can dispose every live form
+    When the app disposes every lead form
+    Then every live form is disposed before the call returns, each delegate hears disposed, pending lookups are dropped, and forms created afterwards work
+
+  Scenario: A tap on a failed form past its deadline expires it
+    Given the form failed with a retryable error and its deadline has passed
+    When the viewer taps
+    Then the state is expired, nothing carries the token to the page, and the surface is torn down
+
+  Scenario: A deadline counts the time the app is in the foreground
+    Given the form waits on the page's answer and the app goes to the background for a minute
+    When the app comes back
+    Then the deadline fires after the time it had left, not at once, while the descriptor's expiry keeps running
+    And the production clock fires an action once and never fires a cancelled one
+
+  Scenario: A message the form was waiting for, refused, ends the form at once
+    Given the form waits on the page's answer
+    When the page sends that answer in a shape the SDK refuses
+    Then the form fails with bridge_error, not retryable, and no timeout follows
+
+  Scenario: A reload retry ignores the old page until the new one commits
+    Given a retry reloads the page
+    When the old page speaks before the new page commits
+    Then nothing it says is answered, and the new page is answered once it commits
+
+  Scenario: A ready form whose view comes back on screen is shown at once
+    Given the form is ready to show while its view is off screen
+    When the view comes back on screen
+    Then the form is visible and never failed for not having been shown
+
+  Scenario: A never-opened form the page brought back holds a hidden-form slot
+    Given a form failed in the background and its page then recovered by itself
+    When other forms prepare
+    Then the recovered form counts against the two-form bound

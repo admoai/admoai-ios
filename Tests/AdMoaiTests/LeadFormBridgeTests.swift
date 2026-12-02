@@ -405,6 +405,45 @@ struct LeadFormBridgeTests {
     }
 
     // Scenario 12
+    @Test func theHandshakeDeadlinesEqualTheContract() throws {
+        guard case let .object(contract) = try json("bridge/handshake-deadlines.json"),
+              case let .array(deadlines)? = contract["deadlines"],
+              case let .object(outcome)? = contract["outcome"] else { throw FixtureError.shape }
+        func strings(_ value: JSONValue?) -> [String] {
+            guard case let .array(list)? = value else { return [] }
+            return list.compactMap {
+                if case let .string(text) = $0 {
+                    text
+                } else {
+                    nil
+                }
+            }
+        }
+        func string(_ value: JSONValue?) -> String? {
+            if case let .string(text)? = value {
+                return text
+            }
+            return nil
+        }
+        var fixture: [LeadFormBridge.HandshakeDeadline] = []
+        // The fixture names each clock by its key, whose value is in bridge-messages.json.
+        guard case let .object(limits) = try json("bridge-messages.json") else { throw FixtureError.shape }
+        for case let .object(entry) in deadlines {
+            guard let key = string(entry["key"]), let start = string(entry["startsWhen"]),
+                  let startsWhen = LeadFormBridge.HandshakeDeadline.Start(rawValue: start),
+                  case let .number(ms)? = limits[key] else { throw FixtureError.shape }
+            fixture.append(LeadFormBridge.HandshakeDeadline(
+                key: key, timeoutMs: Int(ms), startsWhen: startsWhen,
+                startsAfter: strings(entry["startsAfter"]), endsOn: strings(entry["endsOn"])
+            ))
+        }
+        #expect(fixture == LeadFormBridge.Limits.handshakeDeadlines)
+        #expect(string(outcome["errorCode"]) == LeadFormBridge.Limits.handshakeTimeoutErrorCode)
+        #expect(outcome["retryable"] == .bool(LeadFormBridge.Limits.handshakeOutcomeRetryable))
+        #expect(string(outcome["retry"]) == LeadFormBridge.Limits.handshakeOutcomeRetry)
+    }
+
+    // Scenario 12
     @Test func theSDKsTableEqualsTheContract() throws {
         guard case let .object(contract) = try json("bridge-messages.json") else { throw FixtureError.shape }
         func number(_ key: String) -> Int? {
@@ -416,6 +455,11 @@ struct LeadFormBridgeTests {
         #expect(number("maxMessageBytes") == LeadFormBridge.Limits.maxMessageBytes)
         #expect(number("maxHiddenPreparedForms") == LeadFormBridge.Limits.maxHiddenPreparedForms)
         #expect(number("prefillLookupTimeoutMs") == LeadFormBridge.Limits.prefillLookupTimeoutMs)
+        #expect(number("bridgeReadyTimeoutMs") == LeadFormBridge.Limits.bridgeReadyTimeoutMs)
+        #expect(number("preparedTimeoutMs") == LeadFormBridge.Limits.preparedTimeoutMs)
+        #expect(number("activatedTimeoutMs") == LeadFormBridge.Limits.activatedTimeoutMs)
+        #expect(number("prefillAppliedTimeoutMs") == LeadFormBridge.Limits.prefillAppliedTimeoutMs)
+        #expect(contract["handshakeTimeoutErrorCode"] == .string(LeadFormBridge.Limits.handshakeTimeoutErrorCode))
 
         // The whole envelope: exactly these four fields, their types and patterns, which is what
         // BridgeEnvelope.decode and LeadFormBridge.validate enforce. A field added or retyped fails.

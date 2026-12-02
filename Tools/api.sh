@@ -11,6 +11,9 @@
 # The classification is `swift package diagnose-api-breaking-changes <merge base>`:
 # informative, never the gate.
 #
+# The baseline is the union of the macOS graph and the iOS Simulator graph, so the UIKit-only
+# public symbols are guarded too.
+#
 # The compiler spells declarations, so the baseline is generated with the Xcode CI pins
 # (XCODE_API_VERSION in .github/workflows/ci.yml). With a different local Xcode, take
 # api/AdMoai.api.txt from the failing run's `api-baseline` artifact instead.
@@ -39,7 +42,19 @@ if [[ -z "$graphs" || ! -f "$graphs/AdMoai.symbols.json" ]]; then
   echo "✗ no symbol graph for the AdMoai module" >&2
   exit 2
 fi
-python3 Tools/api_render.py "$graphs" "$tmp/AdMoai.api.txt"
+
+# The UIKit-only symbols (formView, formViewController) exist only on an iOS destination: a second
+# pass builds the module for the iOS Simulator and emits its graph, and the baseline is the union.
+mkdir -p "$tmp/ios"
+if ! xcrun xcodebuild build -scheme AdMoai -destination 'generic/platform=iOS Simulator' \
+      -skipPackagePluginValidation -derivedDataPath "$tmp/ios-dd" CODE_SIGNING_ALLOWED=NO \
+      OTHER_SWIFT_FLAGS="-emit-symbol-graph -emit-symbol-graph-dir $tmp/ios -symbol-graph-minimum-access-level public" \
+      > "$tmp/ios-build.log" 2>&1 || [[ ! -f "$tmp/ios/AdMoai.symbols.json" ]]; then
+  tail -40 "$tmp/ios-build.log"
+  echo "✗ no iOS Simulator symbol graph for the AdMoai module" >&2
+  exit 2
+fi
+python3 Tools/api_render.py "$tmp/AdMoai.api.txt" "$graphs" "$tmp/ios"
 count="$(grep -vc '^#' "$tmp/AdMoai.api.txt")"
 
 if [[ "${1:-}" != "--check" ]]; then

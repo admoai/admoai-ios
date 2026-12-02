@@ -43,10 +43,10 @@ Feature: The form runs in a locked-down web view that talks only through the bri
     Then it uses non-persistent storage
     And after teardown it is released
 
-  Scenario: A refused navigation before the first commit fails the form, after it the form keeps working
+  Scenario: A refused navigation fails the form, before the first commit and after it
     When the launch address redirects, so the surface refuses it before any page committed
     Then the form fails with navigation_blocked, because nothing will ever answer
-    But when a loaded form tries to leave, the navigation is cancelled and the form keeps working
+    And when a loaded form tries to leave (a redirect, a reload, a post), the navigation is cancelled and the form fails the same way
 
   Scenario: A disposed surface navigates nowhere
     Given the surface was disposed while its web view may still be on screen
@@ -55,3 +55,12 @@ Feature: The form runs in a locked-down web view that talks only through the bri
   Scenario: The launch address is matched the way a browser matches it
     When the launch address is written with an upper-case scheme or host
     Then it is allowed against itself and against its lower-case form, and still nothing else is
+
+  Scenario: A second load of the launch address builds a new document
+    Given a form page that removed the fragment from its own address and has committed
+    When the surface loads the launch address again
+    Then a new document commits and speaks, and the surface reports the new commit
+
+  Scenario: The surface denies what the form never needs
+    When the page asks for the camera, the microphone or the viewer's location, opens a script dialog, or the viewer long-presses a link
+    Then media capture and location are refused without a prompt on every iOS version the SDK supports, every dialog is answered at once with its refusing answer, the page cannot restore any of them, and the long-press callout is turned off on links and images even under the form's own style-src 'self' policy

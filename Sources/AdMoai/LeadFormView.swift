@@ -205,9 +205,15 @@ import Foundation
         }
 
         /// A view controller hosting ``formView``, for a form the app presents modally. Full screen
-        /// forms use `.fullScreen` modal presentation. Create it once per controller.
+        /// forms use `.fullScreen` modal presentation. One instance per controller: asking again
+        /// returns the same one, since the form's single view cannot be hosted by two.
         var formViewController: UIViewController {
-            LeadFormViewController(formView: formView, presentation: presentation)
+            if let existing = modalHost as? LeadFormViewController {
+                return existing
+            }
+            let host = LeadFormViewController(formView: formView, presentation: presentation)
+            modalHost = host
+            return host
         }
     }
 #endif
