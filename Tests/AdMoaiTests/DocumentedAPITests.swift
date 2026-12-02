@@ -440,6 +440,7 @@ struct DocumentedAPITests {
             let host = LeadFormHost(ads: ads, presenter: UIViewController(), container: UIView())
             host.creativeDidAppear() // no creative yet: fires nothing
             host.creativeTapped() // no creative yet: returns at once
+            host.screenDidAppear() // no form: offers nothing
             ads.userSignedIn(
                 id: "user_456",
                 values: ConsentAwareValues(profile: [.email: "a@b.c"], viewerConsented: true)
@@ -571,6 +572,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
         private var closeButton: UIButton?
         private var presentedForm: UIViewController?
         private var retryAlert: UIAlertController?
+        private var creativeUserGeneration = 0          // the user the shown creative was chosen for
         private var loadingOverlay: UIView?
 
         init(ads: AppAds, presenter: UIViewController, container: UIView) {
@@ -600,6 +602,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
             switch creative.interactiveExperience {
             case nil:
                 self.creative = creative
+                creativeUserGeneration = generation
                 render(creative)                         // an ordinary creative
             case .unsupported?:
                 return                                   // do not show it: a tap would open nothing
@@ -611,6 +614,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 controller.delegate = self
                 self.controller = controller
                 self.creative = creative
+                creativeUserGeneration = generation
                 render(creative)
                 controller.prepare()                     // optional: warms the form while the creative is on screen
             }
@@ -618,7 +622,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
         /// Call it when the creative is actually on screen, as for any creative.
         func creativeDidAppear() {
-            guard let creative else { return }
+            guard let creative, ads.userGeneration == creativeUserGeneration else { return }
             ads.sdk.fireImpression(tracking: creative.tracking)
         }
 
@@ -626,6 +630,11 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
         func creativeTapped() {
             guard let creative else { return }
+            guard ads.userGeneration == creativeUserGeneration else {
+                hideCreative()                           // chosen for the previous user: never opened for this one
+                self.creative = nil
+                return
+            }
             guard let controller else {
                 if openDestination(creative) {           // an ordinary creative: click only when it opened
                     ads.sdk.fireClick(tracking: creative.tracking)
@@ -640,6 +649,9 @@ final class ConsentAwareValues: LeadFormValueProvider {
                     controller.retry()
                 }
                 return
+            }
+            if controller.presentation == .fullScreen, presenter?.viewIfLoaded?.window == nil {
+                return                                   // nothing to present from: no open, no click
             }
             controller.open()                            // first: it can end the form at once
 
@@ -670,6 +682,14 @@ final class ConsentAwareValues: LeadFormValueProvider {
             }
         }
 
+
+        /// Call it when your screen appears again (for example from `viewDidAppear`): a retryable failure
+        /// that arrived while the form was off screen gets its retry offer now.
+        func screenDidAppear() {
+            guard let controller, inlineForm != nil || presentedForm != nil,
+                  case .failed(_, retryable: true) = controller.state else { return }
+            offerRetry(for: controller)
+        }
 
         // MARK: LeadFormControllerDelegate
 
@@ -709,7 +729,8 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
         /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
         /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
-        /// presenting anything else. Otherwise nothing is shown, and the next tap retries.
+        /// presenting anything else. Otherwise nothing is shown now: `screenDidAppear()` offers it when your
+        /// screen is back, and a tap on the form's creative retries.
         private func offerRetry(for controller: LeadFormController) {
             guard retryAlert == nil, controller.formView.window != nil,
                   let host = presentedForm ?? presenter,

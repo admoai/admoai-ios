@@ -1941,6 +1941,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
     private var closeButton: UIButton?
     private var presentedForm: UIViewController?
     private var retryAlert: UIAlertController?
+    private var creativeUserGeneration = 0          // the user the shown creative was chosen for
     private var loadingOverlay: UIView?
 
     init(ads: AppAds, presenter: UIViewController, container: UIView) {
@@ -1970,6 +1971,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
         switch creative.interactiveExperience {
         case nil:
             self.creative = creative
+            creativeUserGeneration = generation
             render(creative)                         // an ordinary creative
         case .unsupported?:
             return                                   // do not show it: a tap would open nothing
@@ -1981,6 +1983,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
             controller.delegate = self
             self.controller = controller
             self.creative = creative
+            creativeUserGeneration = generation
             render(creative)
             controller.prepare()                     // optional: warms the form while the creative is on screen
         }
@@ -1988,7 +1991,7 @@ final class LeadFormHost: LeadFormControllerDelegate {
 
     /// Call it when the creative is actually on screen, as for any creative.
     func creativeDidAppear() {
-        guard let creative else { return }
+        guard let creative, ads.userGeneration == creativeUserGeneration else { return }
         ads.sdk.fireImpression(tracking: creative.tracking)
     }
 
@@ -1996,6 +1999,11 @@ final class LeadFormHost: LeadFormControllerDelegate {
 
     func creativeTapped() {
         guard let creative else { return }
+        guard ads.userGeneration == creativeUserGeneration else {
+            hideCreative()                           // chosen for the previous user: never opened for this one
+            self.creative = nil
+            return
+        }
         guard let controller else {
             if openDestination(creative) {           // an ordinary creative: click only when it opened
                 ads.sdk.fireClick(tracking: creative.tracking)
@@ -2010,6 +2018,9 @@ final class LeadFormHost: LeadFormControllerDelegate {
                 controller.retry()
             }
             return
+        }
+        if controller.presentation == .fullScreen, presenter?.viewIfLoaded?.window == nil {
+            return                                   // nothing to present from: no open, no click
         }
         controller.open()                            // first: it can end the form at once
 
@@ -2040,6 +2051,14 @@ final class LeadFormHost: LeadFormControllerDelegate {
         }
     }
 
+
+    /// Call it when your screen appears again (for example from `viewDidAppear`): a retryable failure
+    /// that arrived while the form was off screen gets its retry offer now.
+    func screenDidAppear() {
+        guard let controller, inlineForm != nil || presentedForm != nil,
+              case .failed(_, retryable: true) = controller.state else { return }
+        offerRetry(for: controller)
+    }
 
     // MARK: LeadFormControllerDelegate
 
@@ -2079,7 +2098,8 @@ final class LeadFormHost: LeadFormControllerDelegate {
 
     /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
     /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
-    /// presenting anything else. Otherwise nothing is shown, and the next tap retries.
+    /// presenting anything else. Otherwise nothing is shown now: `screenDidAppear()` offers it when your
+    /// screen is back, and a tap on the form's creative retries.
     private func offerRetry(for controller: LeadFormController) {
         guard retryAlert == nil, controller.formView.window != nil,
               let host = presentedForm ?? presenter,
@@ -2400,7 +2420,9 @@ The delegate hears every change of `controller.state` (`LeadFormState`).
   is removed. The listing's retry offer is real code: a `UIAlertController` with Retry and Close,
   presented from `presentedForm ?? presenter`, so it is visible above the full-screen modal. It is
   shown only while the form's view is in a window, from a presenter whose view is in a window and
-  that is not presenting anything else; otherwise nothing is shown and the next tap retries.
+  that is not presenting anything else. Otherwise nothing is shown at that moment: call the host's
+  `screenDidAppear()` from your screen's `viewDidAppear`, and it offers the retry when the form is
+  back on screen.
 - **Inline.** The form draws no Close while it loads or on its middle stages, so your app provides a
   close control that calls `dispose()`. The listing adds a `UIButton` over the form in
   `addCloseControl()` and removes it in `removeForm`. On the first stage and on the confirmation the
@@ -2471,7 +2493,7 @@ never show the code to the viewer. Log it to understand what happened.
 
 | Code | Retryable | What to show |
 |---|---|---|
-| `temporary_failure` | yes (see the note) | your retry offer; `retry()` (or the next tap through `open()`) loads it again in the same view. Meaning: no network, 5xx/408/429, a start-up step did not answer in time (page ready 20 s, prepared 30 s, activated 30 s, prefill applied 5 s), or the form was ready but its view was not on screen for 30 s |
+| `temporary_failure` | yes (see the note) | your retry offer; `retry()` (or the next tap through `open()`) loads it again in the same view. Meaning: no network, 5xx/408/429, a start-up step did not answer in time (page ready 20 s, prepared 30 s, activated 30 s, prefill applied 5 s) |
 | `rate_limited` | yes | your retry offer |
 | `renderer_gone` | yes before activation, no after | before: your retry offer (fresh page in the same view); after: hide the creative |
 | `form_not_available` | no | hide the creative (the page answered 404 or another 4xx) |
