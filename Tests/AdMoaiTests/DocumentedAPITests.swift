@@ -548,7 +548,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
         }
 
         func userSignedIn(id: String, values: LeadFormValueProvider) {
-            sdk.setUserConfig(id: id) // a new id disposes every live form
+            sdk.setUserConfig(id: id)                    // a new id disposes every live form
             sdk.enableInteractiveExperiences(valueProvider: values)
             userGeneration += 1
         }
@@ -562,11 +562,11 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
     @MainActor
     final class LeadFormHost: LeadFormControllerDelegate {
-        private let ads: AppAds // the app's one AdMoai, never a new one per slot
-        private let container: UIView // you own its size, scrolling and keyboard insets
+        private let ads: AppAds                          // the app's one AdMoai, never a new one per slot
+        private let container: UIView                    // you own its size, scrolling and keyboard insets
         private weak var presenter: UIViewController?
         private var creative: Creative?
-        private var controller: LeadFormController? // keep it while the creative is on screen
+        private var controller: LeadFormController?      // keep it while the creative is on screen
         private var inlineForm: UIView?
         private var closeButton: UIButton?
         private var presentedForm: UIViewController?
@@ -590,30 +590,29 @@ final class ConsentAwareValues: LeadFormValueProvider {
             // The user changed while the ad loaded: it was chosen for someone else, so drop it.
             guard ads.userGeneration == generation else { return }
             guard let creative = response.body.data?.first?.creatives?.first else { return }
-            controller?.dispose() // a new ad replaces the previous one and its form
+            controller?.dispose()                        // a new ad replaces the previous one and its form
             controller = nil
             if self.creative != nil {
-                hideCreative() // a previous ordinary ad: no form disposal hides it
+                hideCreative()                           // a previous ordinary ad: no form disposal hides it
             }
             self.creative = nil
 
             switch creative.interactiveExperience {
             case nil:
                 self.creative = creative
-                render(creative) // an ordinary creative
+                render(creative)                         // an ordinary creative
             case .unsupported?:
-                return // do not show it: a tap would open nothing
+                return                                   // do not show it: a tap would open nothing
             case let .leadGeneration(experience)?:
                 let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
-                guard let controller = ads.sdk.makeLeadFormController(for: experience, presentation: presentation)
-                else {
-                    return // not opted in, or no secure form view: do not show it
+                guard let controller = ads.sdk.makeLeadFormController(for: experience, presentation: presentation) else {
+                    return                               // not opted in, or no secure form view: do not show it
                 }
                 controller.delegate = self
                 self.controller = controller
                 self.creative = creative
                 render(creative)
-                controller.prepare() // optional: warms the form while the creative is on screen
+                controller.prepare()                     // optional: warms the form while the creative is on screen
             }
         }
 
@@ -628,7 +627,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
         func creativeTapped() {
             guard let creative else { return }
             guard let controller else {
-                if openDestination(creative) { // an ordinary creative: click only when it opened
+                if openDestination(creative) {           // an ordinary creative: click only when it opened
                     ads.sdk.fireClick(tracking: creative.tracking)
                 }
                 return
@@ -642,34 +641,35 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 }
                 return
             }
-            controller.open() // first: it can end the form at once
+            controller.open()                            // first: it can end the form at once
 
             switch controller.state {
             case .expired, .disposed, .failed(_, retryable: false):
-                closeForm(controller) // no click: there is no form to show
+                closeForm(controller)                    // no click: there is no form to show
                 return
             default:
                 break
             }
 
-            ads.sdk.fireClick(tracking: creative.tracking) // once; the SDK fires no second click
+            ads.sdk.fireClick(tracking: creative.tracking)   // once; the SDK fires no second click
             switch controller.presentation {
             case .inline:
                 let form = controller.formView
                 form.frame = container.bounds
-                form.autoresizingMask = [.flexibleWidth, .flexibleHeight] // follows rotation
+                form.autoresizingMask = [.flexibleWidth, .flexibleHeight]   // follows rotation
                 container.addSubview(form)
                 inlineForm = form
-                addCloseControl() // the form draws no Close while it loads
+                addCloseControl()                        // the form draws no Close while it loads
             case .fullScreen:
-                let form = controller.formViewController // cached: the same one every time
+                let form = controller.formViewController   // cached: the same one every time
                 presenter?.present(form, animated: true)
                 presentedForm = form
             }
             if controller.state != .visible {
-                showLoading(true) // laid OVER the form's view, never instead of it
+                showLoading(true)                        // laid OVER the form's view, never instead of it
             }
         }
+
 
         // MARK: LeadFormControllerDelegate
 
@@ -685,26 +685,22 @@ final class ConsentAwareValues: LeadFormValueProvider {
             case .failed(_, retryable: true):
                 showLoading(false)
                 if inlineForm != nil || presentedForm != nil {
-                    offerRetry(for: controller) // only while on screen; before a tap, the tap retries
+                    offerRetry(for: controller)          // only while on screen; before a tap, the tap retries
                 }
             case .failed(_, retryable: false), .expired:
                 closeForm(controller)
-            case .disposed: // closed by you or by the SDK
+            case .disposed:                              // closed by you or by the SDK
                 removeForm(controller)
             default:
-                break // idle ... readyToShow, submitting, submitted
+                break                                    // idle ... readyToShow, submitting, submitted
             }
         }
 
         func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-            closeForm(controller) // the form's Close or "Not now"
+            closeForm(controller)                        // the form's Close or "Not now"
         }
 
-        func leadFormController(
-            _ controller: LeadFormController,
-            openExternalURL url: URL,
-            purpose: LeadFormLinkPurpose
-        ) {
+        func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
             // Never inside the form. A full-screen form is on screen: present the link from it.
             (presentedForm ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
         }
@@ -721,16 +717,22 @@ final class ConsentAwareValues: LeadFormValueProvider {
             let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
                 self?.retryAlert = nil
-                self?.showLoading(true) // back to the loading UI, with its Close
+                self?.showLoading(true)                  // back to the loading UI, with its Close
                 controller.retry()
             })
             alert.addAction(UIAlertAction(title: "Close", style: .cancel) { [weak self] _ in
                 self?.retryAlert = nil
                 controller.dispose()
             })
-            host.present(alert, animated: true)
-            if host.presentedViewController === alert {
-                retryAlert = alert // never keep an alert that was not presented
+            host.present(alert, animated: true) { [weak self, weak alert] in
+                if self?.retryAlert !== alert {
+                    alert?.dismiss(animated: false)      // withdrawn while it was still appearing
+                }
+            }
+            // Shown now, or queued until a full-screen form finishes sliding in: keep it, so it can be
+            // withdrawn. An alert UIKit refused is never kept.
+            if host.presentedViewController === alert || host.isBeingPresented {
+                retryAlert = alert
             }
         }
 
@@ -746,7 +748,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
             })
             button.setTitle("Close", for: .normal)
             button.translatesAutoresizingMaskIntoConstraints = false
-            container.addSubview(button) // over the form, in the corner
+            container.addSubview(button)                 // over the form, in the corner
             NSLayoutConstraint.activate([
                 button.topAnchor.constraint(equalTo: container.topAnchor, constant: 8),
                 button.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -8),
@@ -755,22 +757,22 @@ final class ConsentAwareValues: LeadFormValueProvider {
         }
 
         private func closeForm(_ controller: LeadFormController) {
-            controller.dispose() // reports .disposed, which removes the form
+            controller.dispose()                         // reports .disposed, which removes the form
         }
 
         private func removeForm(_ controller: LeadFormController) {
             withdrawRetryOffer()
             closeButton?.removeFromSuperview()
             inlineForm?.removeFromSuperview()
-            presentedForm?.presentingViewController?.dismiss(animated: true) // the form, not an alert above it
+            presentedForm?.presentingViewController?.dismiss(animated: true)   // the form, not an alert above it
             closeButton = nil
             inlineForm = nil
             presentedForm = nil
             showLoading(false)
             if self.controller === controller {
                 self.controller = nil
-                creative = nil // a tap must not fire a click for a form that is gone
-                hideCreative() // or request a new ad
+                creative = nil                           // a tap must not fire a click for a form that is gone
+                hideCreative()                           // or request a new ad
             }
         }
 
@@ -816,10 +818,7 @@ final class ConsentAwareValues: LeadFormValueProvider {
             parent.addSubview(overlay)
             loadingOverlay = overlay
         }
-
-        private func openDestination(_ creative: Creative) -> Bool {
-            false
-        } // true when it opened
+        private func openDestination(_ creative: Creative) -> Bool { false }   // true when it opened
     }
 
     // swiftformat:enable all

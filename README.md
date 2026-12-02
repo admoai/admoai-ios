@@ -2094,9 +2094,15 @@ final class LeadFormHost: LeadFormControllerDelegate {
             self?.retryAlert = nil
             controller.dispose()
         })
-        host.present(alert, animated: true)
-        if host.presentedViewController === alert {
-            retryAlert = alert                       // never keep an alert that was not presented
+        host.present(alert, animated: true) { [weak self, weak alert] in
+            if self?.retryAlert !== alert {
+                alert?.dismiss(animated: false)      // withdrawn while it was still appearing
+            }
+        }
+        // Shown now, or queued until a full-screen form finishes sliding in: keep it, so it can be
+        // withdrawn. An alert UIKit refused is never kept.
+        if host.presentedViewController === alert || host.isBeingPresented {
+            retryAlert = alert
         }
     }
 
