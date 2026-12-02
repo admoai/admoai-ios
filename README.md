@@ -2046,7 +2046,8 @@ final class LeadFormHost: LeadFormControllerDelegate {
             let form = controller.formViewController   // cached: the same one every time
             presentedForm = form
             presenter?.present(form, animated: true) { [weak self] in
-                self?.screenDidAppear()              // a failure during the slide-in gets its offer now
+                // The transition is still finishing inside this block: offer on the next main-loop turn.
+                DispatchQueue.main.async { self?.screenDidAppear() }
             }
         }
         if controller.state != .visible {
