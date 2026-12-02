@@ -1397,6 +1397,21 @@ extension LeadFormControllerTests {
         #expect(h.fired.urls.isEmpty)
     }
 
+    // Scenario 49
+    @Test func aWebsiteClickReportedBeforeItsLinkCountsWhenTheLinkReachesTheApp() async {
+        let h = Harness()
+        let links = LinkRecorder()
+        h.controller.delegate = links
+        Self.submitWithWebsiteEvent(h)
+        h.runtime("event", ["name": .string("website_cta_click")])
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(h.fired.urls.isEmpty, "not counted before the link reached the app")
+        h.runtime("request_external_url", Self.websiteLink)
+        await Self.waitUntil { !h.fired.urls.isEmpty }
+        #expect(links.links.map(\.purpose) == [.websiteCta])
+        #expect(h.fired.urls.map(\.absoluteString) == ["https://api.example.invalid/track?t=cta"])
+    }
+
     // Scenario 59
     @Test func aTapOnAFailedFormPastItsDeadlineExpiresIt() {
         let h = Harness(expiresIn: 60)

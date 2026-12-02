@@ -206,6 +206,9 @@ public final class LeadFormController {
     private var loggedSilencedMessage = false
     /// A `website_cta` link was handed to the delegate: only then can its click count.
     private var websiteLinkHandedOver = false
+    /// The page reported the website click before handing the link over (the contract allows either
+    /// order): it is counted when the link reaches the app, and never if it does not.
+    private var websiteClickWaitingForLink = false
 
     init(
         experience: LeadGenerationExperience,
@@ -752,11 +755,16 @@ public final class LeadFormController {
                 websiteLinkHandedOver = true
             }
             delegate.leadFormController(self, openExternalURL: url, purpose: purpose)
+            if purpose == .websiteCta, websiteClickWaitingForLink {
+                websiteClickWaitingForLink = false
+                tracking.event(.websiteCtaClick)
+            }
         case let .event(name):
             // The advertiser is billed for a website click the viewer could make: one whose link
             // this controller never handed to the app did not happen.
             if name == .websiteCtaClick, !websiteLinkHandedOver {
-                logger.warning("Lead form website click dropped: no website link was handed to the app")
+                // Counted when its link reaches the app; dropped if it never does.
+                websiteClickWaitingForLink = true
                 return
             }
             tracking.event(name)

@@ -242,6 +242,7 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
     Given the form asks for the advertiser's website before any submission, or the app has no delegate
     When the form then reports website_cta_click
     Then no link was handed to the app and no click is fired
+    And a website_cta_click reported before its link is counted when the link reaches the app, and never if it does not
 
   Scenario: A tap on a form whose background load failed retries it and opens it
     Given a form that was never opened failed retryably
