@@ -1412,6 +1412,34 @@ extension LeadFormControllerTests {
         #expect(h.fired.urls.map(\.absoluteString) == ["https://api.example.invalid/track?t=cta"])
     }
 
+    // Scenario 49
+    @Test func aWebsiteClickIsCountedWhenTheAppDisposesTheFormInsideTheLinkCallback() async {
+        let h = Harness()
+        final class DisposingLinks: LeadFormControllerDelegate {
+            var links = 0
+            func leadFormController(_: LeadFormController, didChange _: LeadFormState) {}
+            func leadFormControllerDidRequestClose(_: LeadFormController) {}
+            func leadFormController(
+                _ controller: LeadFormController,
+                openExternalURL _: URL,
+                purpose _: LeadFormLinkPurpose
+            ) {
+                links += 1
+                controller.dispose()
+            }
+        }
+        let links = DisposingLinks()
+        h.controller.delegate = links
+        Self.submitWithWebsiteEvent(h)
+        h.runtime("request_external_url", Self.websiteLink)
+        h.runtime("event", ["name": .string("website_cta_click")]) // arrives after the dispose: ignored
+        await Self.waitUntil { !h.fired.urls.isEmpty }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(links.links == 1)
+        #expect(h.controller.state == .disposed)
+        #expect(h.fired.urls.map(\.absoluteString) == ["https://api.example.invalid/track?t=cta"])
+    }
+
     // Scenario 59
     @Test func aTapOnAFailedFormPastItsDeadlineExpiresIt() {
         let h = Harness(expiresIn: 60)

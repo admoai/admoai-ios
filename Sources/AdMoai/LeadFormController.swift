@@ -755,7 +755,9 @@ public final class LeadFormController {
                 websiteLinkHandedOver = true
             }
             delegate.leadFormController(self, openExternalURL: url, purpose: purpose)
-            if purpose == .websiteCta, websiteClickWaitingForLink {
+            // Counted now when the page already reported it, or when the app disposed the form inside
+            // the callback: the page's report would then arrive at a disposed controller and be lost.
+            if purpose == .websiteCta, websiteClickWaitingForLink || isDisposed {
                 websiteClickWaitingForLink = false
                 tracking.event(.websiteCtaClick)
             }

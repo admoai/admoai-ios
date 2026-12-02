@@ -243,6 +243,7 @@ Feature: A Lead Generation form is prepared, shown and submitted without surpris
     When the form then reports website_cta_click
     Then no link was handed to the app and no click is fired
     And a website_cta_click reported before its link is counted when the link reaches the app, and never if it does not
+    And a website click whose link the app received is counted even when the app disposes the form inside that callback
 
   Scenario: A tap on a form whose background load failed retries it and opens it
     Given a form that was never opened failed retryably

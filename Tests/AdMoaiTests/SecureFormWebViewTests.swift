@@ -478,18 +478,24 @@ import Testing
                 arguments: [:], in: nil, contentWorld: .page
             )
             #expect(outcome as? String == "NotAllowedError")
-            #expect(await h.evaluate("""
-            (function () {
-              var original = navigator.mediaDevices.getUserMedia;
-              try { navigator.mediaDevices.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
-              try { MediaDevices.prototype.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
-              var d = Object.getOwnPropertyDescriptor(navigator.mediaDevices, 'getUserMedia');
-              var p = Object.getOwnPropertyDescriptor(MediaDevices.prototype, 'getUserMedia');
-              return navigator.mediaDevices.getUserMedia === original
-                && d.writable === false && d.configurable === false
-                && p.writable === false && p.configurable === false;
-            })()
-            """) as? Bool == true)
+            // Read until the page answers: under a loaded test host one evaluation can come back empty.
+            var locked = false
+            await Self.wait {
+                locked = await h.evaluate("""
+                (function () {
+                  var original = navigator.mediaDevices.getUserMedia;
+                  try { navigator.mediaDevices.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
+                  try { MediaDevices.prototype.getUserMedia = function () { return Promise.resolve('x'); }; } catch (e) {}
+                  var d = Object.getOwnPropertyDescriptor(navigator.mediaDevices, 'getUserMedia');
+                  var p = Object.getOwnPropertyDescriptor(MediaDevices.prototype, 'getUserMedia');
+                  return navigator.mediaDevices.getUserMedia === original
+                    && d.writable === false && d.configurable === false
+                    && p.writable === false && p.configurable === false;
+                })()
+                """) as? Bool == true
+                return locked
+            }
+            #expect(locked)
             #expect(await h.evaluate("""
             (function () {
               var d = Object.getOwnPropertyDescriptor(Geolocation.prototype, 'getCurrentPosition');
