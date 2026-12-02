@@ -650,7 +650,8 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 }
                 return
             }
-            if controller.presentation == .fullScreen, presenter?.viewIfLoaded?.window == nil {
+            if controller.presentation == .fullScreen,
+               presenter?.viewIfLoaded?.window == nil || presenter?.presentedViewController != nil {
                 return                                   // nothing to present from: no open, no click
             }
             controller.open()                            // first: it can end the form at once
@@ -674,8 +675,10 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 addCloseControl()                        // the form draws no Close while it loads
             case .fullScreen:
                 let form = controller.formViewController   // cached: the same one every time
-                presenter?.present(form, animated: true)
                 presentedForm = form
+                presenter?.present(form, animated: true) { [weak self] in
+                    self?.screenDidAppear()              // a failure during the slide-in gets its offer now
+                }
             }
             if controller.state != .visible {
                 showLoading(true)                        // laid OVER the form's view, never instead of it
@@ -683,12 +686,16 @@ final class ConsentAwareValues: LeadFormValueProvider {
         }
 
 
-        /// Call it when your screen appears again (for example from `viewDidAppear`): a retryable failure
-        /// that arrived while the form was off screen gets its retry offer now.
+        /// Call it when the form is back in view: from `viewDidAppear`, when an inline form's cell is
+        /// displayed again, and after another form's retry offer closed. A retryable failure that arrived
+        /// while the offer could not be shown gets it now. The listing calls it once a full-screen form has
+        /// finished sliding in.
         func screenDidAppear() {
             guard let controller, inlineForm != nil || presentedForm != nil,
                   case .failed(_, retryable: true) = controller.state else { return }
-            offerRetry(for: controller)
+            if offerRetry(for: controller) {
+                showLoading(false)
+            }
         }
 
         // MARK: LeadFormControllerDelegate
@@ -703,9 +710,10 @@ final class ConsentAwareValues: LeadFormValueProvider {
             case .visible:
                 showLoading(false)
             case .failed(_, retryable: true):
-                showLoading(false)
-                if inlineForm != nil || presentedForm != nil {
-                    offerRetry(for: controller)          // only while on screen; before a tap, the tap retries
+                // The loading UI, with its Close, stays until the retry offer is really on screen: the
+                // viewer always has a way out. Before a tap there is nothing to offer; the tap retries.
+                if inlineForm != nil || presentedForm != nil, offerRetry(for: controller) {
+                    showLoading(false)
                 }
             case .failed(_, retryable: false), .expired:
                 closeForm(controller)
@@ -729,12 +737,13 @@ final class ConsentAwareValues: LeadFormValueProvider {
 
         /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
         /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
-        /// presenting anything else. Otherwise nothing is shown now: `screenDidAppear()` offers it when your
-        /// screen is back, and a tap on the form's creative retries.
-        private func offerRetry(for controller: LeadFormController) {
+        /// presenting or transitioning. Otherwise nothing is shown now (and the loading UI with its Close
+        /// stays): `screenDidAppear()` offers it when the form is back in view.
+        @discardableResult
+        private func offerRetry(for controller: LeadFormController) -> Bool {
             guard retryAlert == nil, controller.formView.window != nil,
-                  let host = presentedForm ?? presenter,
-                  host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
+                  let host = presentedForm ?? presenter, host.viewIfLoaded?.window != nil,
+                  host.presentedViewController == nil, host.transitionCoordinator == nil else { return false }
             let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
             alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
                 self?.retryAlert = nil
@@ -745,16 +754,10 @@ final class ConsentAwareValues: LeadFormValueProvider {
                 self?.retryAlert = nil
                 controller.dispose()
             })
-            host.present(alert, animated: true) { [weak self, weak alert] in
-                if self?.retryAlert !== alert {
-                    alert?.dismiss(animated: false)      // withdrawn while it was still appearing
-                }
-            }
-            // Shown now, or queued until a full-screen form finishes sliding in: keep it, so it can be
-            // withdrawn. An alert UIKit refused is never kept.
-            if host.presentedViewController === alert || host.isBeingPresented {
-                retryAlert = alert
-            }
+            host.present(alert, animated: true)
+            guard host.presentedViewController === alert else { return false }   // refused: never kept
+            retryAlert = alert
+            return true
         }
 
         private func withdrawRetryOffer() {

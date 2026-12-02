@@ -2019,7 +2019,8 @@ final class LeadFormHost: LeadFormControllerDelegate {
             }
             return
         }
-        if controller.presentation == .fullScreen, presenter?.viewIfLoaded?.window == nil {
+        if controller.presentation == .fullScreen,
+           presenter?.viewIfLoaded?.window == nil || presenter?.presentedViewController != nil {
             return                                   // nothing to present from: no open, no click
         }
         controller.open()                            // first: it can end the form at once
@@ -2043,8 +2044,10 @@ final class LeadFormHost: LeadFormControllerDelegate {
             addCloseControl()                        // the form draws no Close while it loads
         case .fullScreen:
             let form = controller.formViewController   // cached: the same one every time
-            presenter?.present(form, animated: true)
             presentedForm = form
+            presenter?.present(form, animated: true) { [weak self] in
+                self?.screenDidAppear()              // a failure during the slide-in gets its offer now
+            }
         }
         if controller.state != .visible {
             showLoading(true)                        // laid OVER the form's view, never instead of it
@@ -2052,12 +2055,16 @@ final class LeadFormHost: LeadFormControllerDelegate {
     }
 
 
-    /// Call it when your screen appears again (for example from `viewDidAppear`): a retryable failure
-    /// that arrived while the form was off screen gets its retry offer now.
+    /// Call it when the form is back in view: from `viewDidAppear`, when an inline form's cell is
+    /// displayed again, and after another form's retry offer closed. A retryable failure that arrived
+    /// while the offer could not be shown gets it now. The listing calls it once a full-screen form has
+    /// finished sliding in.
     func screenDidAppear() {
         guard let controller, inlineForm != nil || presentedForm != nil,
               case .failed(_, retryable: true) = controller.state else { return }
-        offerRetry(for: controller)
+        if offerRetry(for: controller) {
+            showLoading(false)
+        }
     }
 
     // MARK: LeadFormControllerDelegate
@@ -2072,9 +2079,10 @@ final class LeadFormHost: LeadFormControllerDelegate {
         case .visible:
             showLoading(false)
         case .failed(_, retryable: true):
-            showLoading(false)
-            if inlineForm != nil || presentedForm != nil {
-                offerRetry(for: controller)          // only while on screen; before a tap, the tap retries
+            // The loading UI, with its Close, stays until the retry offer is really on screen: the
+            // viewer always has a way out. Before a tap there is nothing to offer; the tap retries.
+            if inlineForm != nil || presentedForm != nil, offerRetry(for: controller) {
+                showLoading(false)
             }
         case .failed(_, retryable: false), .expired:
             closeForm(controller)
@@ -2098,12 +2106,13 @@ final class LeadFormHost: LeadFormControllerDelegate {
 
     /// Presented OVER the form, so a full-screen modal does not hide it. Retry or Close, never a dead end.
     /// Shown only while the form's view is in a window, from a presenter that is in a window and is not
-    /// presenting anything else. Otherwise nothing is shown now: `screenDidAppear()` offers it when your
-    /// screen is back, and a tap on the form's creative retries.
-    private func offerRetry(for controller: LeadFormController) {
+    /// presenting or transitioning. Otherwise nothing is shown now (and the loading UI with its Close
+    /// stays): `screenDidAppear()` offers it when the form is back in view.
+    @discardableResult
+    private func offerRetry(for controller: LeadFormController) -> Bool {
         guard retryAlert == nil, controller.formView.window != nil,
-              let host = presentedForm ?? presenter,
-              host.viewIfLoaded?.window != nil, host.presentedViewController == nil else { return }
+              let host = presentedForm ?? presenter, host.viewIfLoaded?.window != nil,
+              host.presentedViewController == nil, host.transitionCoordinator == nil else { return false }
         let alert = UIAlertController(title: "Could not load the form", message: nil, preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "Retry", style: .default) { [weak self] _ in
             self?.retryAlert = nil
@@ -2114,16 +2123,10 @@ final class LeadFormHost: LeadFormControllerDelegate {
             self?.retryAlert = nil
             controller.dispose()
         })
-        host.present(alert, animated: true) { [weak self, weak alert] in
-            if self?.retryAlert !== alert {
-                alert?.dismiss(animated: false)      // withdrawn while it was still appearing
-            }
-        }
-        // Shown now, or queued until a full-screen form finishes sliding in: keep it, so it can be
-        // withdrawn. An alert UIKit refused is never kept.
-        if host.presentedViewController === alert || host.isBeingPresented {
-            retryAlert = alert
-        }
+        host.present(alert, animated: true)
+        guard host.presentedViewController === alert else { return false }   // refused: never kept
+        retryAlert = alert
+        return true
     }
 
     private func withdrawRetryOffer() {
@@ -2420,9 +2423,12 @@ The delegate hears every change of `controller.state` (`LeadFormState`).
   is removed. The listing's retry offer is real code: a `UIAlertController` with Retry and Close,
   presented from `presentedForm ?? presenter`, so it is visible above the full-screen modal. It is
   shown only while the form's view is in a window, from a presenter whose view is in a window and
-  that is not presenting anything else. Otherwise nothing is shown at that moment: call the host's
-  `screenDidAppear()` from your screen's `viewDidAppear`, and it offers the retry when the form is
-  back on screen.
+  that is not presenting or transitioning. Otherwise nothing is shown at that moment, and the loading
+  UI with its Close stays, so the viewer always has a way out. Call the host's `screenDidAppear()`
+  when the form is back in view: from your screen's `viewDidAppear`, when an inline form's cell is
+  displayed again (`tableView(_:willDisplay:forRowAt:)` or its collection-view twin), and on your
+  other hosts after one form's retry offer closes. The listing calls it itself once a full-screen
+  form has finished sliding in.
 - **Inline.** The form draws no Close while it loads or on its middle stages, so your app provides a
   close control that calls `dispose()`. The listing adds a `UIButton` over the form in
   `addCloseControl()` and removes it in `removeForm`. On the first stage and on the confirmation the
@@ -2513,7 +2519,7 @@ never show the code to the viewer. Log it to understand what happened.
   stays `.failed` until it starts. A tap retries it at once.
 - The SDK logs a warning through your `SDKConfig` logger when it refuses to create a form
   ("Lead form not created"), misses a handshake deadline ("Lead form page missed the ... deadline"),
-  has no delegate for a link, or drops a Website click.
+  or has no delegate for a link.
 
 ### Journey Lead Forms
 
