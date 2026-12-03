@@ -2275,6 +2275,9 @@ edits it.
 There are no Custom keys: the advertiser's own questions are always typed by the viewer.
 
 - The key names go on every decision request while you are opted in. Values never do.
+- **Without the opt-in, this app is never served a Lead Generation ad**; the placement's other ads
+  serve as usual. **The key list never decides whether an ad is served**: it only decides which
+  fields arrive prefilled, and an empty list is valid.
 - A key is a promise that you can supply a value when the form opens. List only keys you hold.
 - An app that holds nothing still opts in: the form starts with empty fields. Return `[]` from
   `availableKeys`.
@@ -2558,7 +2561,7 @@ the form is not the Journey's completion event.
 
 **Do:**
 
-1. Opt in once, with a provider that answers from memory.
+1. Opt in once, with a provider that answers from memory. Without the opt-in no Lead Generation ad is served; the key list only decides which fields arrive prefilled, and an empty list is valid.
 2. Set `apiVersion` to `"2025-11-01"`.
 3. Switch on `interactiveExperience` for every creative.
 4. Call `open()` before `fireClick`, and check the state between them.
