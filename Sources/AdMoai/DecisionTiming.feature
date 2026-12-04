@@ -48,13 +48,15 @@ Feature: Every tracking event says how long its ad took to arrive
     When the form reports an event
     Then the address also carries sdk_form_load_latency_ms=1234
     And a form that never became prepared sends the latency and request id without it
+    And a form whose page reloaded by itself sends the latency and request id without it
 
   # BR-6
   Scenario: an address the app fires itself carries the pair only when it belongs to one answer
     Given the SDK remembers the first-party addresses of recent answers for 30 minutes, up to 1000 of them
     When the app fires an address through fireTracking
     Then the pair of its answer is added if exactly one remembered answer holds that address
-    And an unknown address, an expired one, or one that two answers share is fired unchanged
+    And an unknown address, an expired one, or one that two live answers share is fired unchanged
+    And each answer's hold on an address expires on its own
 
   # BR-7
   Scenario: third-party trackers, exported requests and addresses that already hold a value are never changed

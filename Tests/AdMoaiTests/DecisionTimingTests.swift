@@ -155,7 +155,7 @@ struct DecisionTimingUnitTests {
         let result = sampleTiming.appended(to: url)
         let separator = if !url.contains("?") {
             "?"
-        } else if url.hasSuffix("?") || url.hasSuffix("&") {
+        } else if url.firstIndex(of: "?") == url.index(before: url.endIndex) || url.hasSuffix("&") {
             ""
         } else {
             "&"
@@ -299,6 +299,28 @@ struct DecisionTimingRegistryTests {
         #expect(registry.timing(for: "https://t/a") == sampleTiming)
     }
 
+    // BR-6: each answer's association expires on its own; the remaining live one is found again.
+    @Test func whenOneOfTwoAnswersExpiresTheOtherOnesPairIsFound() {
+        let ticker = Ticker()
+        let registry = registry(ticker)
+        let minute: UInt64 = 60 * 1_000_000_000
+        registry.remember(["https://t/a"], timing: sampleTiming)
+        ticker.ns += 20 * minute
+        registry.remember(["https://t/a"], timing: other)
+        ticker.ns += 5 * minute
+        #expect(registry.timing(for: "https://t/a") == nil, "two live answers: unchanged")
+        ticker.ns += 6 * minute
+        #expect(registry.timing(for: "https://t/a") == other, "the first answer expired at minute 30")
+        ticker.ns += 20 * minute
+        #expect(registry.timing(for: "https://t/a") == nil, "the second expired at minute 50")
+    }
+
+    // BR-4: a `?` inside the query belongs to a value; only the first one starts the query.
+    @Test func aQuestionMarkInsideTheQueryIsPartOfAValue() {
+        let url = "https://t/v1/tracking?e=abc?"
+        #expect(sampleTiming.appended(to: url) == url + "&" + pairSuffix(sampleTiming))
+    }
+
     // BR-6: an expired address can be remembered again by a later answer, without ambiguity.
     @Test func anExpiredAddressIsReplacedByALaterAnswerNotMarkedShared() {
         let ticker = Ticker()
@@ -399,6 +421,12 @@ struct DecisionTimingIdentityTests {
             #expect(!output.contains("sdk_decision"))
         }
         #expect(String(describing: tag).contains("redacted"))
+        var dumpedPair = ""
+        dump(other, to: &dumpedPair)
+        for output in [dumpedPair, "\(other)", String(reflecting: other)] {
+            #expect(!output.contains(other.requestId), "the bare pair printed its id")
+            #expect(!output.contains("7391"), "the bare pair printed its latency")
+        }
     }
 }
 
@@ -576,7 +604,9 @@ struct DecisionTimingLeadFormControllerTests {
         }
     }
 
-    private func runForm(timing: DecisionTiming?, loadTakesNs: UInt64) async -> [String] {
+    private func runForm(timing: DecisionTiming?, loadTakesNs: UInt64,
+                         pageReloadsItself: Bool = false) async -> [String]
+    {
         let transport = Transport()
         let delegate = Delegate()
         let ticker = Ticker()
@@ -608,6 +638,12 @@ struct DecisionTimingLeadFormControllerTests {
         runtime("bridge_ready", ["runtimeVersion": .string("1.0.0"), "bridgeVersion": .string("1")])
         ticker.ns += loadTakesNs
         runtime("prepared", ["preparedVersionId": .string("form_version_01KG000000000000000000V002")])
+        if pageReloadsItself {
+            // The page reloads by itself before activation and prepares again.
+            runtime("bridge_ready", ["runtimeVersion": .string("1.0.0"), "bridgeVersion": .string("1")])
+            ticker.ns += 2_000_000_000
+            runtime("prepared", ["preparedVersionId": .string("form_version_01KG000000000000000000V002")])
+        }
         // Time that passes after `prepared` is not part of the form load.
         ticker.ns += 9_000_000_000
         runtime("activated", [
@@ -626,6 +662,13 @@ struct DecisionTimingLeadFormControllerTests {
     @Test func theFormLoadValueIsTheTimeFromTheLoadStartToPrepared() async {
         let urls = await runForm(timing: sampleTiming, loadTakesNs: 1_234_567_890)
         #expect(urls == ["\(Self.activationURL)&\(pairSuffix(sampleTiming))&sdk_form_load_latency_ms=1234"])
+    }
+
+    // BR-5b: when the page reloads by itself, the start of that load is unknown, and the earlier
+    // load's time is never reported for it.
+    @Test func aPageThatReloadsItselfReportsNoFormLoadValue() async {
+        let urls = await runForm(timing: sampleTiming, loadTakesNs: 1_234_567_890, pageReloadsItself: true)
+        #expect(urls == ["\(Self.activationURL)&\(pairSuffix(sampleTiming))"])
     }
 
     // BR-5

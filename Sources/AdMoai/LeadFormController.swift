@@ -820,6 +820,12 @@ public final class LeadFormController {
         }
         // Never hand the token to a form whose deadline passed while the page was loading.
         guard !expireIfPastDeadline() else { return }
+        if wasSeen {
+            // The page reloaded by itself: when that load started is unknown, so its form load time
+            // is not reported, and the earlier load's time is never reused (BR-5b).
+            formLoadStartNs = nil
+            tracking.formLoadStarted()
+        }
         retryIsActivation = false
         set(.preparing)
         send(.initialize(preparationToken: experience.preparationToken, presentation: presentation))

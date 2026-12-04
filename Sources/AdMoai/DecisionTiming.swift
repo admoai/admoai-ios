@@ -54,12 +54,12 @@ struct DecisionTiming: Equatable, Sendable {
         if let formLoadMs {
             added += "&\(Self.formLoadParameter)=\(max(formLoadMs, 0))"
         }
-        let separator = if !beforeFragment.contains("?") {
-            "?"
-        } else if beforeFragment.hasSuffix("?") || beforeFragment.hasSuffix("&") {
-            ""
+        // The query starts at the first `?`; a later `?` belongs to a value.
+        let separator = if let queryStart = beforeFragment.firstIndex(of: "?") {
+            beforeFragment.index(after: queryStart) == beforeFragment.endIndex || beforeFragment.hasSuffix("&")
+                ? "" : "&"
         } else {
-            "&"
+            "?"
         }
         return "\(beforeFragment)\(separator)\(added)\(fragment)"
     }
@@ -107,16 +107,21 @@ final class DecisionTimingRegistry: @unchecked Sendable {
     /// 30 minutes.
     static let defaultMaxAgeNs: UInt64 = 30 * 60 * 1_000_000_000
 
-    private enum Entry {
-        case one(DecisionTiming)
-        case ambiguous
+    /// One answer's pair for a URL, and when that answer was remembered.
+    private struct Association {
+        let timing: DecisionTiming
+        var rememberedNs: UInt64
     }
+
+    /// At most this many distinct answers are kept per URL: two are enough to know it is shared.
+    private static let associationsPerURL = 2
 
     private let capacity: Int
     private let maxAgeNs: UInt64
     private let now: () -> UInt64
     private let lock = NSLock()
-    private var entries: [String: (entry: Entry, rememberedNs: UInt64)] = [:]
+    /// Each URL's live answers, newest last. Each one expires on its own.
+    private var entries: [String: [Association]] = [:]
     /// Insertion order, oldest first, for eviction. Holds each URL once.
     private var order: [String] = []
 
@@ -137,40 +142,34 @@ final class DecisionTimingRegistry: @unchecked Sendable {
         defer { lock.unlock() }
         let at = now()
         for url in Set(urls) {
-            if let existing = entries[url], !isExpired(existing.rememberedNs, at: at) {
-                if case let .one(other) = existing.entry, other == timing {
-                    continue
-                }
-                entries[url] = (.ambiguous, at)
-                moveToNewest(url)
-                continue
-            }
             if entries[url] == nil {
                 order.append(url)
             } else {
                 moveToNewest(url)
             }
-            entries[url] = (.one(timing), at)
+            var live = (entries[url] ?? []).filter { !isExpired($0.rememberedNs, at: at) && $0.timing != timing }
+            live.append(Association(timing: timing, rememberedNs: at))
+            entries[url] = Array(live.suffix(Self.associationsPerURL))
         }
         while order.count > capacity {
             entries.removeValue(forKey: order.removeFirst())
         }
     }
 
-    /// The pair of the one live answer that holds exactly `url`, or `nil`.
+    /// The pair of the one live answer that holds exactly `url`, or `nil` when none or several do.
     func timing(for url: String) -> DecisionTiming? {
         lock.lock()
         defer { lock.unlock() }
         guard let found = entries[url] else { return nil }
-        if isExpired(found.rememberedNs, at: now()) {
+        let at = now()
+        let live = found.filter { !isExpired($0.rememberedNs, at: at) }
+        guard !live.isEmpty else {
             entries.removeValue(forKey: url)
             order.removeAll { $0 == url }
             return nil
         }
-        if case let .one(timing) = found.entry {
-            return timing
-        }
-        return nil
+        entries[url] = live
+        return live.count == 1 ? live[0].timing : nil
     }
 
     /// How many URLs are remembered, expired ones included until they are next looked up.
@@ -194,6 +193,21 @@ extension DecisionTimingTag: CustomStringConvertible, CustomDebugStringConvertib
     /// Never prints the values (BR-13), whoever prints the model that holds them.
     var description: String {
         "DecisionTimingTag(<redacted>)"
+    }
+
+    var debugDescription: String {
+        description
+    }
+
+    var customMirror: Mirror {
+        Mirror(self, children: [], displayStyle: .struct)
+    }
+}
+
+extension DecisionTiming: CustomStringConvertible, CustomDebugStringConvertible, CustomReflectable {
+    /// Never prints the values (BR-13), wherever the pair is held.
+    var description: String {
+        "DecisionTiming(<redacted>)"
     }
 
     var debugDescription: String {
