@@ -1,5 +1,6 @@
 import AdMoai
 import Foundation
+import ManifestExpectations
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
@@ -89,8 +90,8 @@ func trackingGroup() async {
 
         try check(fired.count == 2, "both fires reached the transport (got \(fired.count))")
         try check(
-            fired[0] == impression,
-            "the URL was fired byte-identical to what the engine returned"
+            LatencyPairExpectations.isServedPlusPair(fired[0], impression),
+            "the URL was fired byte-identical to what the engine returned, plus the pair"
         )
         try check(fired[0] == fired[1], "the retry re-fired the identical string")
         // Fire-and-forget: locally the engine mints https:// URLs while serving plaintext, so
@@ -359,7 +360,10 @@ func completionGroup() async {
         try check(
             fired.count == 1, "fireCompletion dispatched exactly one request (got \(fired.count))"
         )
-        try check(fired[0] == completionURL, "it fired the server-provided URL verbatim")
+        try check(
+            LatencyPairExpectations.isServedPlusPair(fired[0], completionURL ?? ""),
+            "it fired the server-provided URL verbatim"
+        )
         notes.append("beacon \"\(cptCustomEventKey)\" exposed and fired verbatim")
     }
 

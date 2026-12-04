@@ -75,6 +75,9 @@ public struct AdMoai {
     /// dispatched before a click (BR-SDK-05) even when two threads race. Shared by every copy
     /// (a reference type, like the ledger); reentrant because a click calls ``trackSlideView(_:)``.
     internal let slideDispatchLock = NSRecursiveLock()
+    /// The recent answers' first-party URLs, so a URL fired through ``fireTracking(url:)`` can carry
+    /// its answer's timing pair (bounded, expiring, in memory only). Shared by every copy.
+    internal let decisionTimings = DecisionTimingRegistry()
 
     public init(
         config: SDKConfig,
@@ -284,7 +287,35 @@ public struct AdMoai {
     ///   typed error, raised before any network activity.
     public func requestAds(_ request: DecisionRequest) async throws -> APIResponse<DecisionResponse> {
         try Self.validate(request)
-        return try await client.requestDecision(request)
+        let response = try await client.requestDecision(request)
+        if let timing = response.decisionTiming {
+            decisionTimings.remember(Self.firstPartyURLs(in: response.body.data ?? []), timing: timing)
+        }
+        return response
+    }
+
+    /// Every first-party tracking URL an answer holds: the creatives' own lists, their matched
+    /// points' and slides'. Third-party trackers and VAST addresses are never among them.
+    static func firstPartyURLs(in decisions: [Decision]) -> [String] {
+        var urls: [String] = []
+        func add(_ items: [TrackingItem]?) {
+            urls += (items ?? []).map(\.url)
+        }
+        for creative in decisions.flatMap({ $0.creatives ?? [] }) {
+            let tracking = creative.tracking
+            [tracking.impressions, tracking.clicks, tracking.custom, tracking.videoEvents, tracking.completions]
+                .forEach(add)
+            for point in creative.matchedPoints {
+                add(point.tracking?.views)
+                add(point.tracking?.taps)
+                add(point.tracking?.clicks)
+            }
+            for slide in creative.slides {
+                add(slide.tracking?.views)
+                add(slide.tracking?.clicks)
+            }
+        }
+        return urls
     }
 
     public func getHttpRequest(_ request: DecisionRequest) throws -> HTTPRequest {
@@ -317,22 +348,39 @@ public struct AdMoai {
         return true
     }
 
+    ///
+    /// When `url` is exactly one first-party URL of one recent answer this SDK instance still
+    /// remembers, the SDK adds that answer's timing values to it; otherwise it is fired as given.
     public func fireTracking(url: String) {
-        dispatchTracking(url: url, completion: nil)
+        dispatchTracking(url: url, timing: decisionTimings.timing(for: url), completion: nil)
+    }
+
+    /// A first-party beacon of an answer whose pair is `timing` (`nil`: fired as given).
+    private func fire(_ url: String, _ timing: DecisionTimingTag?) {
+        dispatchTracking(url: url, timing: timing?.timing, completion: nil)
     }
 
     /// ``fireTracking(url:)`` with an outcome, for the callers that retry. `completion` is called
     /// once: `false` for an invalid URL (nothing was sent) or a failed send, see ``BeaconSession/fire(_:completion:)``.
-    internal func dispatchTracking(url: String, completion: ((Bool) -> Void)?) {
+    ///
+    /// `timing` is appended after the URL is validated; the URL is never logged, with or without it.
+    internal func dispatchTracking(
+        url: String,
+        timing: DecisionTiming? = nil,
+        formLoadMs: Int64? = nil,
+        completion: ((Bool) -> Void)?
+    ) {
         // Require an absolute http(s) URL — `URL(string:)` alone accepts relative/scheme-less
         // strings. On failure, log a redacted reason only; NEVER log the URL/query, which
         // carries the sensitive opaque `e=` token.
-        guard Self.isAbsoluteHttpURL(url), let parsedURL = URL(string: url)
+        guard Self.isAbsoluteHttpURL(url), let givenURL = URL(string: url)
         else {
             config.logger.error("Ignoring invalid tracking URL (expected an absolute http(s) URL)")
             completion?(false)
             return
         }
+        // A URL the platform cannot parse once the values are added is fired as given.
+        let parsedURL = timing.flatMap { URL(string: $0.appended(to: url, formLoadMs: formLoadMs)) } ?? givenURL
         var request = URLRequest(
             url: parsedURL,
             timeoutInterval: config.sessionConfiguration.timeoutIntervalForRequest
@@ -352,7 +400,7 @@ public struct AdMoai {
     /// third-party — so third-party counts can never exceed ours.
     public func fireImpression(tracking: Tracking, key: String = "default") {
         guard let url = tracking.getImpressionUrl(key: key) else { return }
-        fireTracking(url: url)
+        fire(url, tracking.timingTag)
         // Fan out only when the canonical beacon actually fired — a rejected canonical URL
         // must not leave third-party counts above ours.
         guard Self.isAbsoluteHttpURL(url) else { return }
@@ -364,7 +412,7 @@ public struct AdMoai {
     /// their `eventKey`. A key with no canonical click URL fires nothing at all.
     public func fireClick(tracking: Tracking, key: String = "default") {
         guard let url = tracking.getClickUrl(key: key) else { return }
-        fireTracking(url: url)
+        fire(url, tracking.timingTag)
         guard Self.isAbsoluteHttpURL(url) else { return }
         fireThirdPartyTrackers(tracking, event: .click(key: key))
     }
@@ -395,7 +443,7 @@ public struct AdMoai {
     public func trackPointView(_ point: MatchedPoint) {
         guard let views = point.tracking?.views else { return }
         for item in views where pinViewLedger.claim(item.url) {
-            fireTracking(url: item.url)
+            fire(item.url, point.tracking?.timingTag)
         }
     }
 
@@ -406,7 +454,7 @@ public struct AdMoai {
     /// ``trackPointClick(_:)`` apply — calling that one for a card opening charges the
     /// advertiser for someone who only looked.
     public func trackPointTap(_ point: MatchedPoint) {
-        fireAll(point.tracking?.taps)
+        fireAll(point.tracking?.taps, point.tracking?.timingTag)
     }
 
     /// Reports that the user **activated the pin's destination** (`click`). Billable at the
@@ -418,7 +466,7 @@ public struct AdMoai {
     ///
     /// Third-party trackers do not fan out per point, so this fires the point's beacons only.
     public func trackPointClick(_ point: MatchedPoint) {
-        fireAll(point.tracking?.clicks)
+        fireAll(point.tracking?.clicks, point.tracking?.timingTag)
     }
 
     /// Reports that several pins became visible at once (`pin_view` each) — the bulk form of
@@ -458,7 +506,7 @@ public struct AdMoai {
         defer { slideDispatchLock.unlock() }
         let views = (slide.tracking?.views ?? []).filter { $0.key == Self.slideViewKey }
         for item in views where slideViewLedger.claim(item.url) {
-            fireTracking(url: item.url)
+            fire(item.url, slide.tracking?.timingTag)
         }
     }
 
@@ -487,7 +535,7 @@ public struct AdMoai {
         let clicks = (slide.tracking?.clicks ?? []).filter { $0.key == Self.slideDefaultClickKey }
         guard !clicks.isEmpty else { return }
         for item in clicks {
-            fireTracking(url: item.url)
+            fire(item.url, slide.tracking?.timingTag)
         }
         // One fan-out per click, whatever number of `default` beacons the slide carries, and only
         // when one of them was actually valid (same rule as `fireClick`).
@@ -517,10 +565,10 @@ public struct AdMoai {
         fireCustomEvent(tracking: tracking, key: "asset_tap")
     }
 
-    private func fireAll(_ items: [TrackingItem]?) {
+    private func fireAll(_ items: [TrackingItem]?, _ timing: DecisionTimingTag?) {
         guard let items else { return }
         for item in items {
-            fireTracking(url: item.url)
+            fire(item.url, timing)
         }
     }
 
@@ -531,7 +579,7 @@ public struct AdMoai {
     /// alias so existing integrations keep compiling.
     public func fireCustomEvent(tracking: Tracking, key: String) {
         if let url = tracking.getCustomUrl(key: key) {
-            fireTracking(url: url)
+            fire(url, tracking.timingTag)
         }
     }
 
@@ -546,7 +594,7 @@ public struct AdMoai {
 
     public func fireVideoEvent(tracking: Tracking, key: String) {
         if let url = tracking.getVideoEventUrl(key: key) {
-            fireTracking(url: url)
+            fire(url, tracking.timingTag)
         }
     }
 
@@ -577,6 +625,6 @@ public struct AdMoai {
                 "fireCompletion called with no SDKConfig.apiVersion set: the tracking callback will route to the legacy handler and the Journey completion will NOT be recorded. Set apiVersion to the Journey engine version (e.g. \"2025-11-01\")."
             )
         }
-        fireTracking(url: url)
+        fire(url, tracking.timingTag)
     }
 }

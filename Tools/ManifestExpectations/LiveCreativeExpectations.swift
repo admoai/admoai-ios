@@ -243,10 +243,14 @@ public enum LiveCreativeExpectations {
     /// `slide 2 click default`, or `unknown <url>` for a URL that is none of the slides' trackers.
     public static func beaconLabel(url: String, creative: Creative) -> String {
         for (index, slide) in creative.slides.enumerated() {
-            if let item = slide.tracking?.views?.first(where: { $0.url == url }) {
+            if let item = slide.tracking?.views?
+                .first(where: { LatencyPairExpectations.removingTimingKeys(from: $0.url) == url })
+            {
                 return "slide \(index + 1) view \(item.key)"
             }
-            if let item = slide.tracking?.clicks?.first(where: { $0.url == url }) {
+            if let item = slide.tracking?.clicks?
+                .first(where: { LatencyPairExpectations.removingTimingKeys(from: $0.url) == url })
+            {
                 return "slide \(index + 1) click \(item.key)"
             }
         }
