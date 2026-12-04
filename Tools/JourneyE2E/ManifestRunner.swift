@@ -24,7 +24,7 @@ import ManifestExpectations
 // MARK: Manifest model
 
 /// The one manifest `schemaVersion` this runner executes.
-let supportedSchemaVersion = 8
+let supportedSchemaVersion = 9
 
 struct Manifest: Decodable {
     let schemaVersion: Int
@@ -199,16 +199,18 @@ func manifestGroup() async {
     for entry in manifest.scenarios {
         await scenario(entry.id, entry.title) { notes in
             try assertRequestKeysAreExecuted(raw.request[entry.id] ?? [:])
-            try await runManifestScenario(entry, raw.creative[entry.id], raw.slideTracking[entry.id], &notes)
+            try await runManifestScenario(
+                entry, raw.creative[entry.id], raw.slideTracking[entry.id], raw.latencyPair[entry.id], &notes
+            )
         }
     }
 }
 
-/// scenario id → its `expect.creative` object, and scenario id → its `slideTracking` block, as the
-/// manifest spells them.
+/// scenario id → its `expect.creative` object, its `slideTracking` block and its `latencyPair` block, as
+/// the manifest spells them.
 private func loadRawScenarioBlocks() -> (
     creative: [String: [String: Any]], slideTracking: [String: [String: Any]],
-    request: [String: [String: Any]]
+    request: [String: [String: Any]], latencyPair: [String: [String: Any]]
 ) {
     let url = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent()
@@ -221,6 +223,7 @@ private func loadRawScenarioBlocks() -> (
     var creative: [String: [String: Any]] = [:]
     var slideTracking: [String: [String: Any]] = [:]
     var request: [String: [String: Any]] = [:]
+    var latencyPair: [String: [String: Any]] = [:]
     for entry in scenarios {
         guard let id = entry["id"] as? String else { continue }
         if let object = entry["request"] as? [String: Any] {
@@ -232,8 +235,11 @@ private func loadRawScenarioBlocks() -> (
         if let block = entry["slideTracking"] as? [String: Any] {
             slideTracking[id] = block
         }
+        if let block = entry["latencyPair"] as? [String: Any] {
+            latencyPair[id] = block
+        }
     }
-    return (creative, slideTracking, request)
+    return (creative, slideTracking, request, latencyPair)
 }
 
 /// Refuses a scenario whose `request` (or `request.device`) names a key this runner does not
@@ -258,7 +264,7 @@ private func assertRequestKeysAreExecuted(_ request: [String: Any]) throws {
 
 private func runManifestScenario(
     _ entry: ManifestScenario, _ rawCreativeExpect: [String: Any]?,
-    _ rawSlideTracking: [String: Any]?, _ notes: inout [String]
+    _ rawSlideTracking: [String: Any]?, _ rawLatencyPair: [String: Any]?, _ notes: inout [String]
 ) async throws {
     // "none" means: build a driver with no apiVersion, so no version header is sent.
     // A scenario that expects a Lead Generation descriptor must reach the engine by a non-loopback
@@ -472,6 +478,13 @@ private func runManifestScenario(
     }
     if let slideTracking = rawSlideTracking {
         try await runSlideTracking(slideTracking, rawCreativeExpect ?? [:], driver, creatives[0], &notes)
+    }
+    if let latencyPair = rawLatencyPair {
+        try check(
+            entry.expect.outcome == "served",
+            "a latencyPair scenario expects outcome served (got \(entry.expect.outcome))"
+        )
+        try await runLatencyPair(latencyPair, driver, request, creatives[0], &notes)
     }
 }
 
@@ -846,7 +859,7 @@ private func runPinTracking(
     try check(expectedTotal > 0, "the steps name at least one beacon to send")
     _ = await waitForFires(expectedTotal, timeout: 10)
     await sleepSeconds(1.5)
-    let sent = RecordingURLProtocol.sent.filter { $0.contains("/v1/tracking") }
+    let sent = RecordingURLProtocol.sentTrackingWithoutTimingKeys
     let counts = sent.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
 
     if pin.expect.viewsOncePerResponse == true {
@@ -935,7 +948,7 @@ private func runSlideTracking(
         return creative.slides[n - 1]
     }
     func tracking() -> [String] {
-        RecordingURLProtocol.sent.filter { $0.contains("/v1/tracking") }
+        RecordingURLProtocol.sentTrackingWithoutTimingKeys
     }
 
     RecordingURLProtocol.clear()
@@ -979,6 +992,85 @@ private func runSlideTracking(
         try await checkEngineAcceptsEveryBeacon(sentCount: sent.count)
     }
     notes.append("slideTracking: \(steps.count) step(s), \(sent.count) beacon(s) sent")
+}
+
+// MARK: latencyPair (live, schemaVersion 9)
+
+//
+// What an app's beacons carry about the answer they came from. The scenario's request is made
+// `responses` times, one after the other, through the SDK's public `requestAds` on the scenario's
+// driver; the first answer is the one the scenario already made. For each answer, the first served
+// creative's beacons named by `fire` go out through the SDK's own helpers (`impression` ->
+// `fireImpression(tracking:key: "default")`, `click` -> `fireClick(tracking:key: "default")`, or the
+// first click key when there is no `default`, `custom` -> `fireCustomEvent` with the first custom
+// key). The beacons the SDK put on the wire are split by order, one answer at a time, and
+// `LatencyPairExpectations` judges them against the URLs the creative served. The engine answering
+// every beacon is the `pinTracking` check.
+
+private func runLatencyPair(
+    _ block: [String: Any], _ driver: Driver, _ request: DecisionRequest, _ first: Creative,
+    _ notes: inout [String]
+) async throws {
+    let shape = LatencyPairExpectations.shapeFailures(block)
+    try check(shape.isEmpty, shape.joined(separator: "; "))
+    let responses = block["responses"] as? Int ?? 0
+    let fire = block["fire"] as? [String] ?? []
+    let expect = block["expect"] as? [String: Any] ?? [:]
+
+    var perResponse: [LatencyPairExpectations.Response] = []
+    var seen = 0
+    RecordingURLProtocol.clear()
+    for index in 0 ..< responses {
+        var creative = first
+        if index > 0 {
+            let served = try await decideManifest(driver, request)
+            guard let next = served.decisions.first?.creatives?.first else {
+                throw ClaimFailed(claim: "response \(index + 1) carries a creative")
+            }
+            creative = next
+        }
+        try check(
+            creative.tracking.thirdPartyTrackers?.isEmpty ?? true,
+            "response \(index + 1) has no third-party tracker"
+        )
+        for kind in fire {
+            switch kind {
+            case "impression":
+                driver.sdk.fireImpression(tracking: creative.tracking, key: "default")
+            case "click":
+                let key = creative.tracking.hasTrackingFor(type: .click, key: "default")
+                    ? "default" : creative.tracking.clicks?.first?.key
+                guard let key else { throw ClaimFailed(claim: "response \(index + 1) serves a click key") }
+                driver.sdk.fireClick(tracking: creative.tracking, key: key)
+            default:
+                guard let key = creative.tracking.custom?.first?.key else {
+                    throw ClaimFailed(claim: "response \(index + 1) serves a custom key")
+                }
+                driver.sdk.fireCustomEvent(tracking: creative.tracking, key: key)
+            }
+        }
+        // Wait for this answer's beacons, then a further second so a stray one is still caught
+        // and lands in this answer, not the next.
+        let wanted = seen + fire.count
+        _ = await waitForFires(wanted, timeout: 10)
+        await sleepSeconds(1.0)
+        let sent = RecordingURLProtocol.sent.filter { $0.contains("/v1/tracking") }
+        try check(
+            sent.count - seen == fire.count,
+            "response \(index + 1) puts exactly \(fire.count) tracking GET(s) on the wire (got \(sent.count - seen))"
+        )
+        let tracking = creative.tracking
+        let served = ((tracking.impressions ?? []) + (tracking.clicks ?? []) + (tracking.custom ?? [])).map(\.url)
+        perResponse.append(.init(served: served, recorded: Array(sent.dropFirst(seen))))
+        seen = sent.count
+    }
+
+    let failures = LatencyPairExpectations.failures(responses: perResponse, expect: expect)
+    try check(failures.isEmpty, failures.joined(separator: "; "))
+    if expect["engineAcceptsEveryBeacon"] as? Bool == true {
+        try await checkEngineAcceptsEveryBeacon(sentCount: seen)
+    }
+    notes.append("latencyPair: \(responses) response(s), \(seen) beacon(s) sent")
 }
 
 private func decideManifest(_ driver: Driver, _ request: DecisionRequest) async throws -> Served {

@@ -1,5 +1,6 @@
 import AdMoai
 import Foundation
+import ManifestExpectations
 #if canImport(FoundationNetworking)
     import FoundationNetworking
 #endif
@@ -301,6 +302,13 @@ final class RecordingURLProtocol: URLProtocol {
         return _answered
     }
 
+    /// The tracking URLs the SDK put on the wire, in order, with the keys it appends to first-party
+    /// beacons removed (`sdk_decision_latency_ms`, `sdk_decision_request_id`,
+    /// `sdk_form_load_latency_ms`): what a scenario compares with the URLs the engine served.
+    static var sentTrackingWithoutTimingKeys: [String] {
+        sent.filter { $0.contains("/v1/tracking") }.map(LatencyPairExpectations.removingTimingKeys(from:))
+    }
+
     static func clear() {
         lock.lock(); defer { lock.unlock() }
         _sent = []
@@ -582,17 +590,18 @@ func normalizeForLocalIngestion(_ url: String) -> String {
 /// Waits for fire-and-forget tracking to reach the transport.
 ///
 /// Tracking returns void by contract (T3), so there is no completion to await — the runner
-/// has to give the dispatched task a moment and then assert on what was recorded.
+/// has to give the dispatched task a moment and then assert on what was recorded. The URLs come
+/// back without the keys the SDK appends to a first-party beacon, ready to compare with the served ones.
 func waitForFires(_ count: Int, timeout: TimeInterval = 5.0) async -> [String] {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        let fired = RecordingURLProtocol.sent.filter { $0.contains("/v1/tracking") }
+        let fired = RecordingURLProtocol.sentTrackingWithoutTimingKeys
         if fired.count >= count {
             return fired
         }
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
-    return RecordingURLProtocol.sent.filter { $0.contains("/v1/tracking") }
+    return RecordingURLProtocol.sentTrackingWithoutTimingKeys
 }
 
 /// Sleeps for `seconds` of real wall-clock time (used only by the TTL scenarios).
