@@ -48,7 +48,12 @@ internal class AdMoaiClient {
         }
 
         do {
+            // The network time of this answer (BR-1): from handing the built request to the
+            // transport until the complete body is in memory, before anything reads it. Kept only
+            // when the body decodes below; an error, a timeout or a cancellation measures nothing.
+            let startNs = MonotonicClock.nowNs()
             let (data, response) = try await session.data(for: urlRequest)
+            let endNs = MonotonicClock.nowNs()
 
             guard let httpResponse = response as? HTTPURLResponse else {
                 self.logger.error("Invalid response type: \(type(of: response))")
@@ -95,11 +100,15 @@ internal class AdMoaiClient {
                     decoder.userInfo[ServerTimeAnchor.userInfoKey] = ServerTimeAnchor.capture(
                         dateHeader: httpResponse.value(forHTTPHeaderField: "Date")
                     )
-                    return try APIResponse(
+                    let timing = DecisionTiming.measured(startNs: startNs, endNs: endNs)
+                    decoder.userInfo[DecisionTiming.userInfoKey] = timing
+                    var decoded = try APIResponse(
                         response: httpResponse,
                         body: decoder.decode(APIResponseBody<T>.self, from: data),
                         rawBody: rawBody
                     )
+                    decoded.decisionTiming = timing
+                    return decoded
                 } catch {
                     self.logger.error("Decoding error: \(error.localizedDescription)")
                     throw APIError.decodingError(error)
@@ -224,6 +233,14 @@ public struct APIResponse<T: Decodable> {
     public let response: HTTPURLResponse
     public let body: APIResponseBody<T>
     public let rawBody: String?
+    /// The measured network time and id of this answer, set only when it decoded. Never public.
+    var decisionTiming: DecisionTiming?
+
+    init(response: HTTPURLResponse, body: APIResponseBody<T>, rawBody: String?) {
+        self.response = response
+        self.body = body
+        self.rawBody = rawBody
+    }
 }
 
 public struct APIResponseBody<T: Decodable>: Decodable {
