@@ -213,11 +213,15 @@ struct DecisionTimingUnitTests {
 
     // BR-3
     @Test func aRequestIdIsALowercaseHyphenatedUUIDv4AndNeverRepeats() throws {
-        let shape = try Regex("^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$")
+        // NSRegularExpression, not Swift Regex: the package supports iOS 14 and Regex needs iOS 16.
+        let shape = try NSRegularExpression(
+            pattern: "^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$"
+        )
         var seen: Set<String> = []
         for _ in 0 ..< 200 {
             let id = DecisionTiming.newRequestId()
-            #expect(id.wholeMatch(of: shape) != nil, "not a lowercase UUID v4: \(id)")
+            let whole = NSRange(id.startIndex..., in: id)
+            #expect(shape.firstMatch(in: id, range: whole)?.range == whole, "not a lowercase UUID v4: \(id)")
             seen.insert(id)
         }
         #expect(seen.count == 200)
