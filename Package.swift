@@ -24,6 +24,7 @@ let package = Package(
             // them are in AdMoaiTests. Not resources — nothing ships them.
             exclude: [
                 "ViewBeaconLedger.feature",
+                "DecisionTiming.feature",
                 "AudienceSignals.feature",
                 "InteractiveExperience.feature",
                 "LeadFormBridge.feature",
