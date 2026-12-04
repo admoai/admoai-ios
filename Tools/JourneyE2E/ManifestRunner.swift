@@ -797,6 +797,12 @@ struct ManifestPinExpect: Decodable {
     var engineAcceptsEveryBeacon: Bool?
 }
 
+/// A served URL as it compares with a recorded beacon: without the keys the SDK appends and without
+/// empty query segments, exactly as `RecordingURLProtocol.sentTrackingWithoutTimingKeys` has it.
+private func stripped(_ url: String) -> String {
+    LatencyPairExpectations.removingTimingKeys(from: url)
+}
+
 private func runPinTracking(
     _ pin: ManifestPinTracking, _ driver: Driver, _ request: DecisionRequest,
     _ first: Creative, _ notes: inout [String]
@@ -831,26 +837,26 @@ private func runPinTracking(
             }
             driver.sdk.trackPointViews(slice)
             for p in slice {
-                expectedViews.formUnion((p.tracking?.views ?? []).map(\.url))
+                expectedViews.formUnion((p.tracking?.views ?? []).map { stripped($0.url) })
             }
         }
         if let i = step.view {
             let p = try pick(i)
             driver.sdk.trackPointView(p)
-            expectedViews.formUnion((p.tracking?.views ?? []).map(\.url))
+            expectedViews.formUnion((p.tracking?.views ?? []).map { stripped($0.url) })
         }
         if let i = step.tap {
             let p = try pick(i)
             driver.sdk.trackPointTap(p)
             for item in p.tracking?.taps ?? [] {
-                expectedInteractions[item.url, default: 0] += 1
+                expectedInteractions[stripped(item.url), default: 0] += 1
             }
         }
         if let i = step.click {
             let p = try pick(i)
             driver.sdk.trackPointClick(p)
             for item in p.tracking?.clicks ?? [] {
-                expectedInteractions[item.url, default: 0] += 1
+                expectedInteractions[stripped(item.url), default: 0] += 1
             }
         }
     }
@@ -863,7 +869,7 @@ private func runPinTracking(
     let counts = sent.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
 
     if pin.expect.viewsOncePerResponse == true {
-        let everyViewURL = Set(responses.flatMap { $0 }.flatMap { ($0.tracking?.views ?? []).map(\.url) })
+        let everyViewURL = Set(responses.flatMap { $0 }.flatMap { ($0.tracking?.views ?? []).map { stripped($0.url) } })
         for url in expectedViews {
             try check(counts[url] == 1, "a shown pin's view beacon is sent exactly once (got \(counts[url] ?? 0))")
         }
@@ -1033,20 +1039,30 @@ private func runLatencyPair(
             creative.tracking.thirdPartyTrackers?.isEmpty ?? true,
             "response \(index + 1) has no third-party tracker"
         )
+        var firedServed: [String] = []
         for kind in fire {
             switch kind {
             case "impression":
                 driver.sdk.fireImpression(tracking: creative.tracking, key: "default")
+                if let url = creative.tracking.getImpressionUrl(key: "default") {
+                    firedServed.append(url)
+                }
             case "click":
                 let key = creative.tracking.hasTrackingFor(type: .click, key: "default")
                     ? "default" : creative.tracking.clicks?.first?.key
                 guard let key else { throw ClaimFailed(claim: "response \(index + 1) serves a click key") }
                 driver.sdk.fireClick(tracking: creative.tracking, key: key)
+                if let url = creative.tracking.getClickUrl(key: key) {
+                    firedServed.append(url)
+                }
             default:
                 guard let key = creative.tracking.custom?.first?.key else {
                     throw ClaimFailed(claim: "response \(index + 1) serves a custom key")
                 }
                 driver.sdk.fireCustomEvent(tracking: creative.tracking, key: key)
+                if let url = creative.tracking.getCustomUrl(key: key) {
+                    firedServed.append(url)
+                }
             }
         }
         // Wait for this answer's beacons, then a further second so a stray one is still caught
@@ -1059,9 +1075,7 @@ private func runLatencyPair(
             sent.count - seen == fire.count,
             "response \(index + 1) puts exactly \(fire.count) tracking GET(s) on the wire (got \(sent.count - seen))"
         )
-        let tracking = creative.tracking
-        let served = ((tracking.impressions ?? []) + (tracking.clicks ?? []) + (tracking.custom ?? [])).map(\.url)
-        perResponse.append(.init(served: served, recorded: Array(sent.dropFirst(seen))))
+        perResponse.append(.init(served: firedServed, recorded: Array(sent.dropFirst(seen))))
         seen = sent.count
     }
 

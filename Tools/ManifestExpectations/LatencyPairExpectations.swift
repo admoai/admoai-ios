@@ -41,9 +41,12 @@ public enum LatencyPairExpectations {
     // MARK: Removing the keys
 
     /// `url` without the query pairs named exactly `sdk_decision_latency_ms`,
-    /// `sdk_decision_request_id` or `sdk_form_load_latency_ms`. Every other character stays: the
-    /// order of the other pairs, their encoding, the token `e` and any fragment. A name is the text
-    /// before the first `=` of a pair, compared as is (no decoding, no case folding).
+    /// `sdk_decision_request_id` or `sdk_form_load_latency_ms`, and without empty query segments
+    /// (a served `?e=abc&` gains the pair after its trailing `&`, so the stripped form of the
+    /// recorded and of the served URL both drop it). A `?` left with no query goes too. Every other
+    /// character stays: the order of the other pairs, their encoding, the token `e` and any
+    /// fragment. A name is the text before the first `=` of a pair, compared as is (no decoding, no
+    /// case folding). Compare `strip(recorded)` with `strip(served)`, never with the raw served URL.
     public static func removingTimingKeys(from url: String) -> String {
         let fragmentStart = url.firstIndex(of: "#") ?? url.endIndex
         let beforeFragment = url[..<fragmentStart]
@@ -51,10 +54,10 @@ public enum LatencyPairExpectations {
         guard let queryStart = beforeFragment.firstIndex(of: "?") else { return url }
         let head = beforeFragment[...queryStart]
         let pairs = beforeFragment[beforeFragment.index(after: queryStart)...]
-            .split(separator: "&", omittingEmptySubsequences: false)
+            .split(separator: "&", omittingEmptySubsequences: true)
         let kept = pairs.filter { !timingKeys.contains(pairName(of: $0)) }
-        if kept.count == pairs.count {
-            return url
+        if kept.isEmpty {
+            return "\(beforeFragment[..<queryStart])\(fragment)"
         }
         return "\(head)\(kept.joined(separator: "&"))\(fragment)"
     }
@@ -92,10 +95,17 @@ public enum LatencyPairExpectations {
         for key in expect.keys.sorted() where !expectKeys.contains(key) {
             out.append("latencyPair.expect names unknown key \(key)")
         }
-        for key in expect.keys.sorted() where expectKeys.contains(key) && expect[key] as? Bool != true {
-            out.append("latencyPair.expect.\(key) is true (got \(String(describing: expect[key])))")
+        for key in expect.keys.sorted() where expectKeys.contains(key) && !isBoolean(expect[key]) {
+            out.append("latencyPair.expect.\(key) is a boolean (got \(String(describing: expect[key]!)))")
         }
         return out
+    }
+
+    /// A JSON boolean, not a number or a string. (`JSONSerialization` bridges `0`/`1` to `NSNumber`
+    /// as well, so the check goes through the CoreFoundation type.)
+    private static func isBoolean(_ value: Any?) -> Bool {
+        guard let number = value as? NSNumber else { return false }
+        return CFGetTypeID(number) == CFBooleanGetTypeID()
     }
 
     // MARK: The pair
@@ -182,6 +192,14 @@ public enum LatencyPairExpectations {
             if response.recorded.isEmpty {
                 out.append("\(label) put no tracking beacon on the wire")
             }
+            let wire = response.recorded.map(removingTimingKeys(from:)).sorted()
+            let fired = response.served.map(removingTimingKeys(from:)).sorted()
+            if wire != fired {
+                out
+                    .append(
+                        "\(label): the beacons on the wire, minus the pair, are not the served URLs of the beacons fired: wire \(wire), served \(fired)"
+                    )
+            }
             for url in response.recorded {
                 switch pair(of: url) {
                 case let .invalid(reason):
@@ -224,13 +242,9 @@ public enum LatencyPairExpectations {
         return out
     }
 
-    /// Whether `url` minus the pair is, byte for byte, one of `served`. A served URL with no query
-    /// gains `?` before the pair, so what is left of it may keep a trailing `?`.
+    /// Whether `url` minus the pair is, byte for byte, one of `served` minus the same keys and
+    /// empty segments (a served URL with no query gains `?`, one ending in `&` gains the pair after it).
     private static func servedMatches(_ url: String, _ served: [String]) -> Bool {
-        let stripped = removingTimingKeys(from: url)
-        if served.contains(stripped) {
-            return true
-        }
-        return stripped.hasSuffix("?") && served.contains(String(stripped.dropLast()))
+        served.map(removingTimingKeys(from:)).contains(removingTimingKeys(from: url))
     }
 }

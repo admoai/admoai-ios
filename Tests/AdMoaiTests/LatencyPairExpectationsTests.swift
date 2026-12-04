@@ -41,6 +41,35 @@ struct LatencyPairExpectationsTests {
         #expect(failures([one]).isEmpty)
     }
 
+    @Test func aServedURLEndingInAnAmpersandHolds() {
+        let url = "https://t/v1/tracking?e=abc&"
+        let one = LatencyPairExpectations.Response(
+            served: [url], recorded: [pair(url, "42", idA)]
+        )
+        #expect(failures([one]).isEmpty)
+        #expect(LatencyPairExpectations.removingTimingKeys(from: pair(url, "42", idA)) == "https://t/v1/tracking?e=abc")
+        #expect(LatencyPairExpectations.removingTimingKeys(from: url) == "https://t/v1/tracking?e=abc")
+    }
+
+    @Test func theBeaconsOnTheWireAreTheServedOnesAsAMultiset() {
+        let impression = served("i", "a")
+        let click = served("c", "a")
+        let twice = LatencyPairExpectations.Response(
+            served: [impression, click], recorded: [pair(impression, "42", idA), pair(impression, "42", idA)]
+        )
+        #expect(!failures([twice]).isEmpty)
+        // Whatever the value of everyBeaconCarriesPair.
+        #expect(!LatencyPairExpectations.failures(responses: [twice], expect: ["samePairWithinResponse": true]).isEmpty)
+        let reordered = LatencyPairExpectations.Response(
+            served: [impression, click], recorded: [pair(click, "42", idA), pair(impression, "42", idA)]
+        )
+        #expect(failures([reordered]).isEmpty)
+        let extra = LatencyPairExpectations.Response(
+            served: [impression], recorded: [pair(impression, "42", idA), pair(impression, "42", idA)]
+        )
+        #expect(!failures([extra]).isEmpty)
+    }
+
     @Test func aMissingKeyFails() {
         let url = served("i", "a")
         let noId = LatencyPairExpectations.Response(served: [url], recorded: ["\(url)&sdk_decision_latency_ms=42"])
@@ -76,8 +105,7 @@ struct LatencyPairExpectationsTests {
         let url = served("i", "a")
         let tampered = pair(url.replacingOccurrences(of: "%2B", with: "%2b"), "42", idA)
         let messages = failures([.init(served: [url], recorded: [tampered])])
-        #expect(messages.count == 1)
-        #expect(messages[0].contains("none of the served URLs"))
+        #expect(messages.contains { $0.contains("none of the served URLs") })
     }
 
     @Test func aPairThatIsNotAtTheEndFails() {
@@ -153,6 +181,18 @@ struct LatencyPairExpectationsTests {
         #expect(!LatencyPairExpectations.shapeFailures(["responses": 1, "fire": ["click"], "expect": expect]).isEmpty)
         #expect(!LatencyPairExpectations.shapeFailures(["responses": 0, "fire": ["click"], "expect": everything])
             .isEmpty)
+    }
+
+    @Test func everyPresentExpectValueMustBeABoolean() {
+        func shape(_ expect: [String: Any]) -> [String] {
+            LatencyPairExpectations.shapeFailures(["responses": 1, "fire": ["click"], "expect": expect])
+        }
+        #expect(!shape(["everyBeaconCarriesPair": "true"]).isEmpty)
+        #expect(!shape(["everyBeaconCarriesPair": 1]).isEmpty)
+        #expect(!shape(["everyBeaconCarriesPair": NSNull()]).isEmpty)
+        #expect(shape(["everyBeaconCarriesPair": false]).isEmpty)
+        #expect(shape(["everyBeaconCarriesPair": true, "samePairWithinResponse": false]).isEmpty)
+        #expect(shape([:]).isEmpty)
     }
 
     @Test func theVendoredManifestCarriesLT1() throws {
