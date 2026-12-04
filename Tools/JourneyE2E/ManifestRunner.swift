@@ -797,8 +797,9 @@ struct ManifestPinExpect: Decodable {
     var engineAcceptsEveryBeacon: Bool?
 }
 
-/// A served URL as it compares with a recorded beacon: without the keys the SDK appends and without
+/// A served URL as it identifies a recorded beacon: without the keys the SDK appends and without
 /// empty query segments, exactly as `RecordingURLProtocol.sentTrackingWithoutTimingKeys` has it.
+/// Identification only: "this is the served URL" is `LatencyPairExpectations.isServedPlusPair`.
 private func stripped(_ url: String) -> String {
     LatencyPairExpectations.removingTimingKeys(from: url)
 }
@@ -865,7 +866,22 @@ private func runPinTracking(
     try check(expectedTotal > 0, "the steps name at least one beacon to send")
     _ = await waitForFires(expectedTotal, timeout: 10)
     await sleepSeconds(1.5)
+    let sentRaw = RecordingURLProtocol.sentTracking
     let sent = RecordingURLProtocol.sentTrackingWithoutTimingKeys
+    var servedByIdentity: [String: String] = [:]
+    for pin in responses.flatMap({ $0 }) {
+        let items = (pin.tracking?.views ?? []) + (pin.tracking?.taps ?? []) + (pin.tracking?.clicks ?? [])
+        for item in items {
+            servedByIdentity[stripped(item.url)] = item.url
+        }
+    }
+    for url in sentRaw {
+        guard let served = servedByIdentity[stripped(url)] else { continue }
+        try check(
+            LatencyPairExpectations.isServedPlusPair(url, served),
+            "a sent beacon is its served URL plus exactly the pair: \(url) (served \(served))"
+        )
+    }
     let counts = sent.reduce(into: [String: Int]()) { $0[$1, default: 0] += 1 }
 
     if pin.expect.viewsOncePerResponse == true {

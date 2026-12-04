@@ -302,9 +302,14 @@ final class RecordingURLProtocol: URLProtocol {
         return _answered
     }
 
-    /// The tracking URLs the SDK put on the wire, in order, with the keys it appends to first-party
-    /// beacons removed (`sdk_decision_latency_ms`, `sdk_decision_request_id`,
-    /// `sdk_form_load_latency_ms`): what a scenario compares with the URLs the engine served.
+    /// The tracking URLs the SDK put on the wire, in order, exactly as sent.
+    static var sentTracking: [String] {
+        sent.filter { $0.contains("/v1/tracking") }
+    }
+
+    /// The same, with the keys the SDK appends to first-party beacons removed
+    /// (`sdk_decision_latency_ms`, `sdk_decision_request_id`, `sdk_form_load_latency_ms`): only to
+    /// identify which served beacon each one is. A byte-for-byte check uses `sentTracking`.
     static var sentTrackingWithoutTimingKeys: [String] {
         sent.filter { $0.contains("/v1/tracking") }.map(LatencyPairExpectations.removingTimingKeys(from:))
     }
@@ -591,17 +596,17 @@ func normalizeForLocalIngestion(_ url: String) -> String {
 ///
 /// Tracking returns void by contract (T3), so there is no completion to await — the runner
 /// has to give the dispatched task a moment and then assert on what was recorded. The URLs come
-/// back without the keys the SDK appends to a first-party beacon, ready to compare with the served ones.
+/// back exactly as sent; compare them with the served ones through `isServedPlusPair`.
 func waitForFires(_ count: Int, timeout: TimeInterval = 5.0) async -> [String] {
     let deadline = Date().addingTimeInterval(timeout)
     while Date() < deadline {
-        let fired = RecordingURLProtocol.sentTrackingWithoutTimingKeys
+        let fired = RecordingURLProtocol.sentTracking
         if fired.count >= count {
             return fired
         }
         try? await Task.sleep(nanoseconds: 50_000_000)
     }
-    return RecordingURLProtocol.sentTrackingWithoutTimingKeys
+    return RecordingURLProtocol.sentTracking
 }
 
 /// Sleeps for `seconds` of real wall-clock time (used only by the TTL scenarios).

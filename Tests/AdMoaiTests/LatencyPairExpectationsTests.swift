@@ -44,10 +44,10 @@ struct LatencyPairExpectationsTests {
     @Test func aServedURLEndingInAnAmpersandHolds() {
         let url = "https://t/v1/tracking?e=abc&"
         let one = LatencyPairExpectations.Response(
-            served: [url], recorded: [pair(url, "42", idA)]
+            served: [url], recorded: ["\(url)sdk_decision_latency_ms=42&sdk_decision_request_id=\(idA)"]
         )
         #expect(failures([one]).isEmpty)
-        #expect(LatencyPairExpectations.removingTimingKeys(from: pair(url, "42", idA)) == "https://t/v1/tracking?e=abc")
+        #expect(LatencyPairExpectations.removingTimingKeys(from: one.recorded[0]) == "https://t/v1/tracking?e=abc")
         #expect(LatencyPairExpectations.removingTimingKeys(from: url) == "https://t/v1/tracking?e=abc")
     }
 
@@ -141,6 +141,44 @@ struct LatencyPairExpectationsTests {
     @Test func aClaimLeftOutOfExpectIsNotChecked() {
         let same = [response("a", id: idA), response("b", id: idA)]
         #expect(LatencyPairExpectations.failures(responses: same, expect: ["everyBeaconCarriesPair": true]).isEmpty)
+    }
+
+    // MARK: the exact append
+
+    private func exact(_ served: String, _ recorded: String) -> Bool {
+        LatencyPairExpectations.isServedPlusPair(recorded, served)
+    }
+
+    private var pairText: String {
+        "sdk_decision_latency_ms=42&sdk_decision_request_id=\(idA)"
+    }
+
+    @Test func aLostSegmentOrAnExtraSeparatorFailsTheExactAppend() {
+        let doubled = "https://t/v1/tracking?e=T&&k=d"
+        #expect(!exact(doubled, "https://t/v1/tracking?e=T&k=d&\(pairText)"))
+        #expect(exact(doubled, "https://t/v1/tracking?e=T&&k=d&\(pairText)"))
+        #expect(!failures([.init(served: [doubled], recorded: ["https://t/v1/tracking?e=T&k=d&\(pairText)"])]).isEmpty)
+        let plain = "https://t/v1/tracking?e=abc"
+        #expect(!exact(plain, "https://t/v1/tracking?e=abc&&\(pairText)"))
+        #expect(exact(plain, "https://t/v1/tracking?e=abc&\(pairText)"))
+    }
+
+    @Test func aTrailingAmpersandFragmentAndNoQueryAreAppendedExactly() {
+        #expect(exact("https://t/v1/tracking?e=abc&", "https://t/v1/tracking?e=abc&\(pairText)"))
+        #expect(exact("https://t/v1/tracking?e=abc#sec", "https://t/v1/tracking?e=abc&\(pairText)#sec"))
+        #expect(!exact("https://t/v1/tracking?e=abc#sec", "https://t/v1/tracking?e=abc#sec&\(pairText)"))
+        #expect(exact("https://t/v1/tracking", "https://t/v1/tracking?\(pairText)"))
+        let one = LatencyPairExpectations.Response(
+            served: ["https://t/v1/tracking?e=abc#sec"], recorded: ["https://t/v1/tracking?e=abc&\(pairText)#sec"]
+        )
+        #expect(failures([one]).isEmpty)
+    }
+
+    @Test func aServedURLAlreadyHoldingATimingKeyGoesOutUnchanged() {
+        let served = "https://t/v1/tracking?e=abc&sdk_decision_latency_ms=1"
+        #expect(exact(served, served))
+        #expect(!exact(served, "\(served)&\(pairText)"))
+        #expect(LatencyPairExpectations.expectedSend(served, latency: "42", requestId: idA) == served)
     }
 
     // MARK: removing the keys

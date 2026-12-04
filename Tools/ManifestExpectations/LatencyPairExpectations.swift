@@ -7,13 +7,15 @@ import Foundation
 //
 // What the claim is: every first-party beacon the app fires for an answer ends with
 // `sdk_decision_latency_ms=<n>&sdk_decision_request_id=<id>`, appended after the served URL's own
-// query, each key exactly once; removing the two keys gives back a URL the creative served, byte for
-// byte (token `e` included); all beacons of one answer carry the same pair; two answers carry
+// query (before any `#fragment`), each key exactly once; the beacon is the served URL plus exactly
+// that append, byte for byte (token `e` and fragment included, `expectedSend`); all beacons of one answer carry the
+// same pair; two answers carry
 // different ids. A key this file does not know is a failure, never ignored.
 
 public enum LatencyPairExpectations {
-    /// The keys the SDK appends to a first-party beacon. Every live comparison of beacon URLs
-    /// removes these three, by exact name, before comparing.
+    /// The keys the SDK appends to a first-party beacon. `removingTimingKeys` drops these three, by
+    /// exact name, only to IDENTIFY which served beacon a recorded URL is; the claim itself is
+    /// checked with `isServedPlusPair`.
     public static let latencyKey = "sdk_decision_latency_ms"
     public static let requestIdKey = "sdk_decision_request_id"
     public static let formLoadKey = "sdk_form_load_latency_ms"
@@ -46,7 +48,8 @@ public enum LatencyPairExpectations {
     /// recorded and of the served URL both drop it). A `?` left with no query goes too. Every other
     /// character stays: the order of the other pairs, their encoding, the token `e` and any
     /// fragment. A name is the text before the first `=` of a pair, compared as is (no decoding, no
-    /// case folding). Compare `strip(recorded)` with `strip(served)`, never with the raw served URL.
+    /// case folding). For identification only: it hides lost or added empty segments, so a byte-for-byte check uses
+    /// `isServedPlusPair`.
     public static func removingTimingKeys(from url: String) -> String {
         let fragmentStart = url.firstIndex(of: "#") ?? url.endIndex
         let beforeFragment = url[..<fragmentStart]
@@ -117,15 +120,17 @@ public enum LatencyPairExpectations {
         case invalid(String)
     }
 
-    /// Reads the pair off the end of `url`: `&sdk_decision_latency_ms=<n>&sdk_decision_request_id=<id>`
+    /// Reads the pair off the end of `url` before its fragment (the SDK puts the pair before `#`, and
+    /// the fragment is kept for the byte-for-byte check): `&sdk_decision_latency_ms=<n>&sdk_decision_request_id=<id>`
     /// (the first of them after a `?` when the served URL had no query), each name once in the
     /// whole query, `<n>` a decimal integer with no sign and no leading zero, `<id>` a lowercase
     /// hyphenated UUID v4.
     public static func pair(of url: String) -> Pair {
-        guard !url.contains("#") else { return .invalid("carries a fragment") }
-        guard let queryStart = url.firstIndex(of: "?") else { return .invalid("has no query") }
-        let names = url[url.index(after: queryStart)...]
-            .split(separator: "&", omittingEmptySubsequences: false).map(pairName(of:))
+        let body = beforeFragment(url)
+        guard let queryStart = body.firstIndex(of: "?") else { return .invalid("has no query") }
+        let query = body[body.index(after: queryStart)...]
+        let pairs = query.split(separator: "&", omittingEmptySubsequences: false)
+        let names = pairs.map(pairName(of:))
         for key in [latencyKey, requestIdKey] {
             let times = names.filter { $0 == key }.count
             if times != 1 {
@@ -135,7 +140,6 @@ public enum LatencyPairExpectations {
         guard names.count >= 2, names[names.count - 2] == latencyKey, names[names.count - 1] == requestIdKey else {
             return .invalid("does not end with \(latencyKey), then \(requestIdKey)")
         }
-        let pairs = url[url.index(after: queryStart)...].split(separator: "&", omittingEmptySubsequences: false)
         let latency = String(pairs[pairs.count - 2].dropFirst(latencyKey.count + 1))
         let requestId = String(pairs[pairs.count - 1].dropFirst(requestIdKey.count + 1))
         guard pairs[pairs.count - 2].hasPrefix("\(latencyKey)="), pairs[pairs.count - 1].hasPrefix("\(requestIdKey)=")
@@ -146,6 +150,51 @@ public enum LatencyPairExpectations {
             return .invalid("\(requestIdKey) is \"\(requestId)\", expected a lowercase hyphenated UUID v4")
         }
         return .found(latency: latency, requestId: requestId)
+    }
+
+    private static func beforeFragment(_ url: String) -> Substring {
+        url[..<(url.firstIndex(of: "#") ?? url.endIndex)]
+    }
+
+    /// Whether the query of `url` (before its fragment) holds any of the three timing keys.
+    static func holdsTimingKey(_ url: String) -> Bool {
+        let body = beforeFragment(url)
+        guard let queryStart = body.firstIndex(of: "?") else { return false }
+        return body[body.index(after: queryStart)...]
+            .split(separator: "&", omittingEmptySubsequences: true)
+            .contains { timingKeys.contains(pairName(of: $0)) }
+    }
+
+    /// A test-side statement of the SDK's rule (never a call into the SDK): the URL the SDK sends
+    /// for `served` when the answer measured `latency` and has request id `requestId`. A served URL
+    /// that already holds a timing key goes out unchanged. Otherwise the pair is appended to the
+    /// part before the first `#`: after `?` when there is no `?`, directly when the query is empty
+    /// or the part ends with `&`, after an `&` otherwise; the fragment is re-attached.
+    public static func expectedSend(_ served: String, latency: String, requestId: String) -> String {
+        if holdsTimingKey(served) {
+            return served
+        }
+        let fragmentStart = served.firstIndex(of: "#") ?? served.endIndex
+        let body = String(served[..<fragmentStart])
+        let fragment = String(served[fragmentStart...])
+        let separator: String
+        if let queryStart = body.firstIndex(of: "?") {
+            let query = body[body.index(after: queryStart)...]
+            separator = query.isEmpty || body.hasSuffix("&") ? "" : "&"
+        } else {
+            separator = "?"
+        }
+        return "\(body)\(separator)\(latencyKey)=\(latency)&\(requestIdKey)=\(requestId)\(fragment)"
+    }
+
+    /// Whether `recorded` is exactly what the SDK sends for `served`: `served` itself when it
+    /// already holds a timing key, else `served` plus the exact append of the pair `recorded` carries.
+    public static func isServedPlusPair(_ recorded: String, _ served: String) -> Bool {
+        if holdsTimingKey(served) {
+            return recorded == served
+        }
+        guard case let .found(latency, requestId) = pair(of: recorded) else { return false }
+        return recorded == expectedSend(served, latency: latency, requestId: requestId)
     }
 
     /// `^(0|[1-9][0-9]*)$`
@@ -193,24 +242,31 @@ public enum LatencyPairExpectations {
             if response.recorded.isEmpty {
                 out.append("\(label) put no tracking beacon on the wire")
             }
-            let wire = response.recorded.map(removingTimingKeys(from:)).sorted()
-            let fired = response.served.map(removingTimingKeys(from:)).sorted()
-            if wire != fired {
-                out
-                    .append(
-                        "\(label): the beacons on the wire, minus the pair, are not the served URLs of the beacons fired: wire \(wire), served \(fired)"
-                    )
+            let everyBeacon = expect["everyBeaconCarriesPair"] as? Bool == true
+            if !response.recorded.isEmpty, response.recorded.count != response.served.count {
+                out.append(
+                    "\(label): \(response.recorded.count) beacons on the wire, \(response.served.count) served URLs of the beacons fired"
+                )
             }
+            var remaining = response.served
             for url in response.recorded {
                 switch pair(of: url) {
                 case let .invalid(reason):
-                    if expect["everyBeaconCarriesPair"] as? Bool == true {
+                    if everyBeacon {
                         out.append("\(label): a beacon \(reason): \(url)")
+                    } else if let at = remaining.firstIndex(of: url) {
+                        remaining.remove(at: at)
+                    } else {
+                        out.append("\(label): a beacon without the pair is none of the served URLs: \(url)")
                     }
                 case let .found(latency, requestId):
                     found.append((latency, requestId))
-                    if expect["everyBeaconCarriesPair"] as? Bool == true, !servedMatches(url, response.served) {
-                        out.append("\(label): a beacon without the pair is none of the served URLs: \(url)")
+                    if let at = remaining.firstIndex(where: { isServedPlusPair(url, $0) }) {
+                        remaining.remove(at: at)
+                    } else {
+                        out.append(
+                            "\(label): a beacon is none of the served URLs plus the exact pair append: \(url)"
+                        )
                     }
                 }
             }
@@ -241,11 +297,5 @@ public enum LatencyPairExpectations {
             }
         }
         return out
-    }
-
-    /// Whether `url` minus the pair is, byte for byte, one of `served` minus the same keys and
-    /// empty segments (a served URL with no query gains `?`, one ending in `&` gains the pair after it).
-    private static func servedMatches(_ url: String, _ served: [String]) -> Bool {
-        served.map(removingTimingKeys(from:)).contains(removingTimingKeys(from: url))
     }
 }
