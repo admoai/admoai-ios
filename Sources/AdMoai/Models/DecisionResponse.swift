@@ -97,7 +97,8 @@ extension Creative {
         self.interactiveExperience = InteractiveExperience.read(
             from: c,
             forKey: CodingKeys.interactiveExperience,
-            anchor: decoder.userInfo[ServerTimeAnchor.userInfoKey] as? ServerTimeAnchor
+            anchor: decoder.userInfo[ServerTimeAnchor.userInfoKey] as? ServerTimeAnchor,
+            timing: DecisionTimingTag(from: decoder).timing
         )
         // Decoded straight off the wire rather than through `contents`' `AnyCodable` values,
         // so the points arrive typed without a re-encode round trip. Tolerant at both levels:
@@ -172,6 +173,19 @@ public struct MatchedPointTracking: Decodable, Equatable {
     public let views: [TrackingItem]?
     public let taps: [TrackingItem]?
     public let clicks: [TrackingItem]?
+    /// The pair of the answer these beacons came from. Not part of equality.
+    var timingTag = DecisionTimingTag(nil)
+
+    private enum CodingKeys: String, CodingKey { case views, taps, clicks }
+
+    /// Same reading as the synthesized decoder, plus the answer's pair from the decoder.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.views = try c.decodeIfPresent([TrackingItem].self, forKey: .views)
+        self.taps = try c.decodeIfPresent([TrackingItem].self, forKey: .taps)
+        self.clicks = try c.decodeIfPresent([TrackingItem].self, forKey: .clicks)
+        self.timingTag = DecisionTimingTag(from: decoder)
+    }
 }
 
 /// One slide of a Carousel creative. See ``Creative/slides``.
@@ -193,6 +207,8 @@ public struct Slide: Decodable {
 public struct SlideTracking: Decodable, Equatable {
     public let views: [TrackingItem]?
     public let clicks: [TrackingItem]?
+    /// The pair of the answer these beacons came from. Not part of equality.
+    var timingTag = DecisionTimingTag(nil)
 }
 
 extension Slide {
@@ -223,6 +239,7 @@ extension SlideTracking {
         }
         self.views = list(.views)
         self.clicks = list(.clicks)
+        self.timingTag = DecisionTimingTag(from: decoder)
     }
 }
 
@@ -395,6 +412,9 @@ public struct Tracking: Decodable {
     /// dispatcher — publishers never fire them by hand. Not part of `TrackingType`: entries are
     /// matched by event semantics (`eventType`/`matchType`/`eventKey`), not addressed by key.
     public let thirdPartyTrackers: [ThirdPartyTracker]?
+    /// The pair of the answer these beacons came from, appended when the SDK fires them. Never
+    /// added to `thirdPartyTrackers`.
+    var timingTag = DecisionTimingTag(nil)
 
     public func hasTrackingFor(type: TrackingType, key: String) -> Bool {
         switch type {
@@ -477,7 +497,8 @@ public extension Tracking {
             thirdPartyTrackers: (try? c.decode(
                 [SafelyDecodable<ThirdPartyTracker>].self, forKey: .thirdPartyTrackers
             ))?
-                .compactMap(\.value)
+                .compactMap(\.value),
+            timingTag: DecisionTimingTag(from: decoder)
         )
     }
 }

@@ -290,6 +290,9 @@ public struct LeadGenerationExperience: Equatable {
     /// lapsed one. `nil` for a descriptor not decoded from a response: `expiresAt` is then compared
     /// to the device's clock. Not part of the descriptor's identity.
     var deadlineMonotonicNs: UInt64?
+    /// The pair of the ad answer that carried this form: the form's events carry it (BR-5). Not
+    /// part of the descriptor's identity.
+    var timingTag = DecisionTimingTag(nil)
 
     public static func == (lhs: LeadGenerationExperience, rhs: LeadGenerationExperience) -> Bool {
         lhs.formId == rhs.formId
@@ -433,13 +436,15 @@ extension InteractiveExperience {
     static func read<K: CodingKey>(
         from container: KeyedDecodingContainer<K>,
         forKey key: K,
-        anchor: ServerTimeAnchor? = nil
+        anchor: ServerTimeAnchor? = nil,
+        timing: DecisionTiming? = nil
     ) -> InteractiveExperience? {
         guard container.contains(key), (try? container.decodeNil(forKey: key)) != true else { return nil }
         guard let wire = try? container.decode(Wire.self, forKey: key),
               let type = wire.type else { return .unsupported(type: nil) }
         guard type == leadGenerationType,
-              let experience = wire.leadGeneration(anchor: anchor) else { return .unsupported(type: type) }
+              let experience = wire.leadGeneration(anchor: anchor, timing: timing)
+        else { return .unsupported(type: type) }
         return .leadGeneration(experience)
     }
 
@@ -475,7 +480,7 @@ extension InteractiveExperience {
                     .filter { seen.insert($0).inserted }
         }
 
-        func leadGeneration(anchor: ServerTimeAnchor?) -> LeadGenerationExperience? {
+        func leadGeneration(anchor: ServerTimeAnchor?, timing: DecisionTiming?) -> LeadGenerationExperience? {
             guard let formId, !formId.isEmpty,
                   let preparedVersionId, !preparedVersionId.isEmpty,
                   let formInstanceId, !formInstanceId.isEmpty,
@@ -492,7 +497,8 @@ extension InteractiveExperience {
                 expiresAt: date,
                 prefillAttributeKeys: prefillAttributeKeys,
                 preparationToken: preparationToken,
-                deadlineMonotonicNs: anchor?.monotonicNs(of: date)
+                deadlineMonotonicNs: anchor?.monotonicNs(of: date),
+                timingTag: DecisionTimingTag(timing)
             )
         }
 

@@ -174,6 +174,8 @@ public final class LeadFormController {
     private let logger: Logger
     private let now: () -> Date
     private let monotonicNowNs: () -> UInt64
+    /// When the latest load of the page started, until the page answered `prepared`.
+    private var formLoadStartNs: UInt64?
     private let scheduler: LeadFormScheduler
     private let optIn: InteractiveExperienceBox
     private let generation: Int
@@ -233,7 +235,12 @@ public final class LeadFormController {
         self.optIn = optIn
         self.prefillTimeoutMs = prefillTimeoutMs
         generation = optIn.snapshot().generation
-        tracking = LeadFormTracking(send: fireTracking, retryDelaysMs: retryDelaysMs, logger: logger)
+        tracking = LeadFormTracking(
+            send: fireTracking,
+            timing: experience.timingTag.timing,
+            retryDelaysMs: retryDelaysMs,
+            logger: logger
+        )
         channel = Self.mintChannel()
         transport.onMessage = { [weak self] text in self?.receive(text) }
         transport.onLoadFailed = { [weak self] in self?.loadFailed($0) }
@@ -300,6 +307,9 @@ public final class LeadFormController {
 
     /// Loads the launch address and waits for the page's `bridge_ready`.
     private func loadPage() {
+        // The form load time (BR-5b) runs from the latest load of the page to its `prepared`.
+        formLoadStartNs = monotonicNowNs()
+        tracking.formLoadStarted()
         if let deadline = LeadFormBridge.Limits.handshakeDeadlines.first(where: { $0.startsWhen == .load }) {
             startClock(deadline)
         }
@@ -707,6 +717,10 @@ public final class LeadFormController {
                 guard state == .preparing else { return }
             }
             stopClock(onAnswer: "prepared")
+            if let start = formLoadStartNs {
+                formLoadStartNs = nil
+                tracking.formLoaded(ms: DecisionTiming.wholeMilliseconds(from: start, to: monotonicNowNs()))
+            }
             set(.prepared)
             // The delegate may itself have opened the form from the callback.
             if openRequested, state == .prepared {
@@ -806,6 +820,12 @@ public final class LeadFormController {
         }
         // Never hand the token to a form whose deadline passed while the page was loading.
         guard !expireIfPastDeadline() else { return }
+        if wasSeen {
+            // The page reloaded by itself: when that load started is unknown, so its form load time
+            // is not reported, and the earlier load's time is never reused (BR-5b).
+            formLoadStartNs = nil
+            tracking.formLoadStarted()
+        }
         retryIsActivation = false
         set(.preparing)
         send(.initialize(preparationToken: experience.preparationToken, presentation: presentation))

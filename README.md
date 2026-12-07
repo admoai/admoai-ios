@@ -488,7 +488,7 @@ section matter more than usual.
 |---|---|
 | Forwards your `sessionId` and `journeyOpt` on the request | Generate, rotate, or persist a `sessionId` |
 | Exposes read-only Journey metadata off the served creative | Run a journey state machine or infer the current stage |
-| Fires the exact tracking URLs the engine returned, verbatim, when you call it | Fire anything automatically, or rebuild/parse a tracking URL |
+| Fires the tracking URLs the engine returned, as returned plus its own timing values, when you call it | Fire anything automatically, or rebuild/parse a tracking URL |
 | Reports a no-ad faithfully | Substitute another ad when a journey withholds one |
 
 Everything else is **server-owned**: eligibility, which stage serves next, the
@@ -978,8 +978,10 @@ A click beacon records the click and nothing else. The tracking endpoint answers
 final and never requests the destination. Opening it is your app's job — call `fireClick` and
 navigate from the creative's contents.
 
-The URLs are opaque (`…/v1/tracking?e=<encrypted token>`) and are fired **verbatim**. Never
-parse, rebuild, or append to them: the attribution identity lives inside the token.
+The URLs are opaque (`…/v1/tracking?e=<encrypted token>`). Never parse, rebuild, or append to
+them: the attribution identity lives inside the token. The SDK adds optional timing values of its
+own to Admoai tracking events; you do not need to do anything. It fires the URLs as returned, plus
+those timing values.
 
 ### Available Methods
 

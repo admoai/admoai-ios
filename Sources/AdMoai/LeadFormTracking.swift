@@ -17,6 +17,10 @@ final class LeadFormTracking {
     nonisolated static let defaultRetryDelaysMs = [1000, 2000]
 
     private let send: Send
+    /// The pair of the ad answer that carried the form (BR-5): every event carries it.
+    private let timing: DecisionTiming?
+    /// How long the form took to load (BR-5b), once the page answered `prepared`.
+    private var formLoadMs: Int64?
     private let retryDelaysMs: [Int]
     private let logger: Logger
     private var urls: [LeadFormEvent: URL] = [:]
@@ -25,10 +29,12 @@ final class LeadFormTracking {
 
     init(
         send: @escaping Send,
+        timing: DecisionTiming? = nil,
         retryDelaysMs: [Int] = LeadFormTracking.defaultRetryDelaysMs,
         logger: Logger
     ) {
         self.send = send
+        self.timing = timing
         self.retryDelaysMs = retryDelaysMs
         self.logger = logger
     }
@@ -41,9 +47,21 @@ final class LeadFormTracking {
         urls = events
     }
 
-    /// The form reported `name`. Fires its URL the first time, never again.
+    /// The page is being loaded (again): a load time measured before belongs to the old load.
+    func formLoadStarted() {
+        formLoadMs = nil
+    }
+
+    /// The page answered `prepared` `ms` milliseconds after its latest load started.
+    func formLoaded(ms: Int64) {
+        formLoadMs = max(ms, 0)
+    }
+
+    /// The form reported `name`. Fires its URL the first time, never again. The timing values are
+    /// added once, here, so every retry sends the same address.
     func event(_ name: LeadFormEvent) {
-        guard let url = urls[name], fired.insert(name).inserted else { return }
+        guard let given = urls[name], fired.insert(name).inserted else { return }
+        let url = timing.flatMap { URL(string: $0.appended(to: given.absoluteString, formLoadMs: formLoadMs)) } ?? given
         let send = send
         let delays = retryDelaysMs
         let logger = logger
