@@ -182,7 +182,7 @@ absent signal is correct, and a guessed one misleads advertisers and reports.
 | Signal | Meaning |
 |---|---|
 | `age_group` | Age in completed years at the time of the request. `under18` is below 18, each numbered bucket includes both its end ages, and `age65Plus` starts at 65. Unknown age: leave it unset. |
-| `gender` | The value the viewer stated in their profile. `other` is a stated gender outside `female` and `male`. `preferNotToSay` is a choice the viewer recorded, never a default for missing data. |
+| `gender` | The value the viewer stated in their profile. `other` is a stated gender outside `female` and `male`. `preferNotToSay` is a choice the viewer recorded, never a default for missing data. An app that already sends `gender` through `addCustomTargeting` may keep sending `non-binary`, `non_binary` or `nonbinary`: the engine reads these three spellings as `other` (targeting and reporting). The enum offers only the four values. |
 | `account_type` | The type of the profile in use (not every membership the viewer holds). `other` is a known type outside the four named ones. |
 | `subscription_status` | The one relevant current subscription or pass. `noSubscription` (`none`) means you know the viewer has no current or previous relevant subscription. Leave it unset only when the state is unknown, or when several subscriptions apply and none of them is the relevant one (a segment can carry those). |
 | `account_tenure` | The age of the viewer's account with your service, not the age of the app installation. |
