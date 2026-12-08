@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.12.0](https://github.com/admoai/admoai-ios/compare/v1.11.0...v1.12.0) (2026-12-07)
+
+
+### Added
+
+* time each decision request and add the timing values to its first-party tracking events ([#125](https://github.com/admoai/admoai-ios/issues/125)) ([f3f8e71](https://github.com/admoai/admoai-ios/commit/f3f8e7190adabe573608d562896616c5c8341c39))
+
+
+### Documentation
+
+* **readme:** the engine reads the non-binary gender spellings as other ([#129](https://github.com/admoai/admoai-ios/issues/129)) ([4e7a067](https://github.com/admoai/admoai-ios/commit/4e7a067aa7c66e994b2fbb4ad560baf615f3ce11))
+
 ## [1.11.0](https://github.com/admoai/admoai-ios/compare/v1.10.0...v1.11.0) (2026-12-03)
 
 
