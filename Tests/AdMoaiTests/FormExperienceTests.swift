@@ -148,6 +148,17 @@ struct FormExperienceTests {
         #expect(sdk.interactiveExperiencesEnabled == false)
     }
 
+    @Test func theRequestOfAnAppThatDeclaredSurveysOnlyIsTheContracts() throws {
+        let sdk = Self.capableSDK()
+        sdk.enablePreferenceCollector()
+
+        // The fixture is the engine's whole body; its declaration is what the SDK sends.
+        let expected = try fixtureObject("decision/request-types-survey-only.json")
+        let built = try root(build(sdk))
+        #expect(sameJSON(built["interactiveExperience"] as? [String: Any],
+                         expected["interactiveExperience"] as? [String: Any]))
+    }
+
     @Test func anAppThatDeclaredBothListsLeadFormsFirstThenSurveys() throws {
         let sdk = Self.capableSDK()
         sdk.enableInteractiveExperiences(valueProvider: Provider([.email]))

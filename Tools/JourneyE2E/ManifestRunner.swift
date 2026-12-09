@@ -57,6 +57,8 @@ struct ManifestRequest: Decodable {
 struct ManifestInteractiveExperience: Decodable {
     let supported: Bool
     let availableAttributeKeys: [String]
+    /// schemaVersion 10: the experience types the app declared; absent means lead forms only.
+    let supportedTypes: [String]?
 }
 
 /// The opt-in's provider: answers from memory with the manifest's key names.
@@ -310,17 +312,26 @@ private func runManifestScenario(
     defer {
         if entry.request.interactiveExperience != nil {
             driver.sdk.disableInteractiveExperiences()
+            driver.sdk.disablePreferenceCollector()
             driver.sdk.assumeSecureFormViewForTesting(previousSecureFormView)
         }
     }
     // `supported: false` is an app that never opted in: it declares nothing, so the runner does
     // not call the opt-in at all.
+    // Each declared type goes through its own API: lead forms through the opt-in with a provider,
+    // surveys through `enablePreferenceCollector()`. No `supportedTypes` is lead forms only.
     if let optIn = entry.request.interactiveExperience, optIn.supported {
         driver.sdk.assumeSecureFormViewForTesting(true)
-        driver.sdk.enableInteractiveExperiences(
-            valueProvider: ManifestValueProvider(Set(optIn.availableAttributeKeys
-                    .compactMap(StandardAttributeKey.init(rawValue:))))
-        )
+        let types = Set(optIn.supportedTypes ?? ["lead_generation"])
+        if types.contains("lead_generation") {
+            driver.sdk.enableInteractiveExperiences(
+                valueProvider: ManifestValueProvider(Set(optIn.availableAttributeKeys
+                        .compactMap(StandardAttributeKey.init(rawValue:))))
+            )
+        }
+        if types.contains("preference_collector") {
+            driver.sdk.enablePreferenceCollector()
+        }
     }
 
     let builder = driver.sdk.createRequestBuilder()

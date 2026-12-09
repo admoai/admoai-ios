@@ -26,6 +26,11 @@ Feature: An app declares surveys explicitly, and survey descriptors are decoded 
     When the app builds a decision request
     Then the interactiveExperience extension is supported, with no attribute keys, and lists preference_collector only
 
+  Scenario: The request of an app that declared surveys only is the contract's
+    Given the app declared surveys and never opted in to lead forms
+    When the app builds a decision request
+    Then the request is the one in request-types-survey-only.json
+
   Scenario: An app that declared both lists lead forms first, then surveys
     Given the app opted in to lead forms with a provider holding email
     And the app declared surveys

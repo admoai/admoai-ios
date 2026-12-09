@@ -43,6 +43,17 @@ struct ManifestRequestKeysTests {
             in: ["supported": "yes", "availableAttributeKeys": []]
         ) != nil)
         #expect(ManifestRequestKeys.interactiveExperienceRefusal(in: ["availableAttributeKeys": []]) != nil)
+        // schemaVersion 10: a non-empty list of distinct known types is declared per type.
+        for types in [["preference_collector"], ["lead_generation", "preference_collector"], ["lead_generation"]] {
+            #expect(ManifestRequestKeys.interactiveExperienceRefusal(
+                in: ["supported": true, "availableAttributeKeys": [], "supportedTypes": types]
+            ) == nil)
+        }
+        for types: Any in [[String](), ["quiz"], ["preference_collector", "preference_collector"], "x", NSNull()] {
+            #expect(ManifestRequestKeys.interactiveExperienceRefusal(
+                in: ["supported": true, "availableAttributeKeys": [], "supportedTypes": types]
+            ) != nil)
+        }
         #expect(ManifestRequestKeys.interactiveExperienceRefusal(
             in: ["supported": true, "availableAttributeKeys": ["email", "homeAddress"]]
         ) != nil)
