@@ -18,8 +18,12 @@ public enum ManifestRequestKeys {
     /// Every key of `request.device`: the app's manual device configuration.
     public static let device: Set<String> = ["carrier", "category"]
 
-    /// Every key of `request.interactiveExperience`: the app's Lead Generation opt-in.
-    public static let interactiveExperience: Set<String> = ["supported", "availableAttributeKeys"]
+    /// Every key of `request.interactiveExperience`: the app's Lead Generation opt-in and, from
+    /// schemaVersion 10, `supportedTypes`, the experience types the app declared.
+    public static let interactiveExperience: Set<String> = ["supported", "availableAttributeKeys", "supportedTypes"]
+
+    /// The `supportedTypes` values this runner declares through the SDK's per-type API.
+    public static let experienceTypes: Set<String> = ["lead_generation", "preference_collector"]
 
     /// Every value `request.device.category` may take (`DeviceCategory`'s raw values).
     public static let deviceCategories: Set<String> = ["phone", "tablet", "other"]
@@ -51,6 +55,15 @@ public enum ManifestRequestKeys {
         let unknown = keys.filter { ($0 as? String).flatMap(StandardAttributeKey.init(rawValue:)) == nil }
         guard unknown.isEmpty else {
             return "interactiveExperience.availableAttributeKeys has keys that are not a StandardAttributeKey: \(unknown)"
+        }
+        // `supportedTypes` is declared through the SDK's per-type API, which can only declare a
+        // non-empty set of distinct known types.
+        if block.keys.contains("supportedTypes") {
+            guard let types = block["supportedTypes"] as? [String], !types.isEmpty,
+                  Set(types).count == types.count, Set(types).isSubset(of: experienceTypes)
+            else {
+                return "interactiveExperience.supportedTypes must be a non-empty list of distinct known types \(experienceTypes.sorted())"
+            }
         }
         return nil
     }

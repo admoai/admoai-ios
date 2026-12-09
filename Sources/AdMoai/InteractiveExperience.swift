@@ -57,6 +57,9 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
 
     private let lock = NSLock()
     private var provider: LeadFormValueProvider?
+    /// The app declared that it shows surveys (Preference Collector). Independent of `provider`,
+    /// which is the Lead Generation opt-in.
+    private var preferenceCollectorDeclared = false
     private var supportsSecureFormView: Bool
     private var currentGeneration = 0
     private var live: [LiveController] = []
@@ -237,17 +240,48 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         return provider != nil && supportsSecureFormView
     }
 
+    /// Declares, or withdraws, that the app shows surveys.
+    func setPreferenceCollector(_ declared: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        preferenceCollectorDeclared = declared
+    }
+
+    /// The app declared surveys AND the platform has a secure form view.
+    var isPreferenceCollectorEnabled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return preferenceCollectorDeclared && supportsSecureFormView
+    }
+
+    /// Whether a form of `type` may be opened here: the app declared that type and the platform
+    /// has a secure form view. An unknown type is never openable.
+    func isEnabled(for type: FormExperienceType) -> Bool {
+        switch type {
+        case .leadGeneration: isEnabled
+        case .preferenceCollector: isPreferenceCollectorEnabled
+        default: false
+        }
+    }
+
     /// The capability to declare on a request, or nil when nothing must be declared. Reads the
     /// provider's key names once; never asks for a value.
+    ///
+    /// With surveys not declared the object is exactly the Lead Generation one it has always been,
+    /// with no `supportedTypes`, so an app that did not declare surveys sends what it sent before.
     func capability() -> InteractiveExperienceCapability? {
         lock.lock()
-        let current = (supportsSecureFormView ? provider : nil)
+        let lead = (supportsSecureFormView ? provider : nil)
+        let surveys = supportsSecureFormView && preferenceCollectorDeclared
         lock.unlock()
-        guard let current else { return nil }
-        let keys = current.availableKeys
+        guard lead != nil || surveys else { return nil }
+        let keys = lead?.availableKeys ?? []
         return InteractiveExperienceCapability(
             supported: true,
-            availableAttributeKeys: StandardAttributeKey.allCases.filter { keys.contains($0) }
+            availableAttributeKeys: StandardAttributeKey.allCases.filter { keys.contains($0) },
+            supportedTypes: surveys
+                ? (lead == nil ? [] : [.leadGeneration]) + [.preferenceCollector]
+                : nil
         )
     }
 }
@@ -259,8 +293,24 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
 public struct InteractiveExperienceCapability: Encodable, Equatable, Sendable {
     /// Always true when the extension is present.
     public let supported: Bool
-    /// Deduplicated, in ``StandardAttributeKey`` declaration order.
+    /// Deduplicated, in ``StandardAttributeKey`` declaration order. Empty when the app declared
+    /// surveys only: a survey asks the app for no values.
     public let availableAttributeKeys: [StandardAttributeKey]
+    /// The experience types the app opens, present only when the app declared surveys
+    /// (``AdMoai/enablePreferenceCollector()``): Lead Generation first when the app also opted in
+    /// to lead forms, then Preference Collector. `nil` (not sent) means lead forms only, the
+    /// meaning every app had before surveys existed.
+    public let supportedTypes: [FormExperienceType]?
+
+    init(
+        supported: Bool,
+        availableAttributeKeys: [StandardAttributeKey],
+        supportedTypes: [FormExperienceType]? = nil
+    ) {
+        self.supported = supported
+        self.availableAttributeKeys = availableAttributeKeys
+        self.supportedTypes = supportedTypes
+    }
 }
 
 // MARK: - Response side
@@ -448,7 +498,7 @@ extension InteractiveExperience {
         return .leadGeneration(experience)
     }
 
-    private struct Wire: Decodable {
+    struct Wire: Decodable {
         private enum Keys: String, CodingKey {
             case type, formId, preparedVersionId, formInstanceId, launchUrl
             case preparationToken, expiresAt, prefillAttributeKeys
@@ -533,6 +583,29 @@ public extension AdMoai {
     /// Opts out: requests stop declaring support and the provider is released.
     func disableInteractiveExperiences() {
         interactiveExperienceBox.set(nil)
+    }
+
+    /// Declares that this app shows surveys (Preference Collector forms).
+    ///
+    /// Upgrading the SDK alone never declares it: until this is called, no request says the app
+    /// opens surveys and the app is never sent one. A survey needs no value provider and asks the
+    /// app for no values. Independent of ``enableInteractiveExperiences(valueProvider:)``, which
+    /// stays the Lead Generation opt-in: an app may declare either, or both, and is sent only the
+    /// types it declared. Shared by every copy of this `AdMoai` value.
+    ///
+    /// Surveys are served only on API version `2025-11-01`.
+    func enablePreferenceCollector() {
+        interactiveExperienceBox.setPreferenceCollector(true)
+    }
+
+    /// Withdraws the survey declaration: requests stop listing surveys.
+    func disablePreferenceCollector() {
+        interactiveExperienceBox.setPreferenceCollector(false)
+    }
+
+    /// Whether this app declared surveys AND the platform has a secure form view.
+    var preferenceCollectorEnabled: Bool {
+        interactiveExperienceBox.isPreferenceCollectorEnabled
     }
 
     /// Ends every Lead Generation form this SDK has live, the way a user change does: every live

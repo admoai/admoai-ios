@@ -1,0 +1,17 @@
+{
+  "placements": [
+    {
+      "key": "ride_summary_banner",
+      "count": 1
+    }
+  ],
+  "interactiveExperience": {
+    "supported": true,
+    "availableAttributeKeys": [],
+    "supportedTypes": [
+      "preference_collector",
+      "lead_generation",
+      "preference_collector"
+    ]
+  }
+}

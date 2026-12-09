@@ -27,6 +27,7 @@ let package = Package(
                 "DecisionTiming.feature",
                 "AudienceSignals.feature",
                 "InteractiveExperience.feature",
+                "FormExperience.feature",
                 "LeadFormBridge.feature",
                 "LeadFormController.feature",
                 "LeadFormPrefill.feature",
