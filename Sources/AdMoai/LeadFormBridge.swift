@@ -476,11 +476,8 @@ enum LeadFormBridge {
         static let stepIdPattern = "^form_stage_[0-9A-HJKMNP-TV-Z]{26}$"
 
         private static let versionId = "^form_version_[0-9A-HJKMNP-TV-Z]{26}$"
-        /// `activated.formType`: absent means a Lead Generation page.
-        static let formTypes = [
-            FormExperienceType.leadGeneration.rawValue,
-            FormExperienceType.preferenceCollector.rawValue,
-        ]
+        /// `activated.formType`: sent only by a survey; a Lead Generation page never sends it.
+        static let formTypes = [FormExperienceType.preferenceCollector.rawValue]
         /// A survey response's receipt id: `response_` and a ULID, never `lead_` (T6, ruling R20).
         static let responseIdPattern = "^response_[0-9A-HJKMNP-TV-Z]{26}$"
 
