@@ -202,6 +202,10 @@ public final class LeadFormController {
     private var handshake: (deadline: LeadFormBridge.HandshakeDeadline, clock: PausableClock)?
     /// The app is in the background: foreground-only clocks are paused.
     private var appInBackground = false
+    /// A survey's step URLs and what was fired; `nil` for a lead form, which never fires steps.
+    private let stepEvents: FormStepEvents?
+    /// A survey's preparation deadline, counted in the foreground; `nil` for a lead form.
+    private var expiryClock: PausableClock?
     /// A retry that reloads the page started, and its new main frame has not committed yet: whatever
     /// the old page still says is ignored.
     private var awaitingCommit = false
@@ -268,6 +272,7 @@ public final class LeadFormController {
         self.optIn = optIn
         self.prefillTimeoutMs = prefillTimeoutMs
         generation = optIn.snapshot().generation
+        stepEvents = experience.type == .preferenceCollector ? FormStepEvents() : nil
         tracking = LeadFormTracking(
             send: fireTracking,
             timing: experience.timingTag.timing,
@@ -279,6 +284,7 @@ public final class LeadFormController {
         transport.onLoadFailed = { [weak self] in self?.loadFailed($0) }
         transport.onCommit = { [weak self] in self?.pageCommitted() }
         optIn.register(self, generation: generation)
+        startExpiryIfSurvey()
     }
 
     deinit {
@@ -422,6 +428,7 @@ public final class LeadFormController {
         prefillStarted = false
         retryIsActivation = false
         pageThinksVisible = false
+        stepEvents?.activatedAgain()
     }
 
     /// The main frame of the load the SDK started committed: the old page is gone.
@@ -499,6 +506,7 @@ public final class LeadFormController {
             pause(&running.clock)
             handshake = running
         }
+        pauseExpiry()
     }
 
     /// The app is back: the clocks run again with the time they had left.
@@ -509,6 +517,7 @@ public final class LeadFormController {
             resume(&running.clock)
             handshake = running
         }
+        resumeExpiry()
     }
 
     /// Starts the clock for `step`, replacing any other: the handshake waits on one answer at a time.
@@ -518,6 +527,48 @@ public final class LeadFormController {
             self?.handshakeExpired(deadline)
         }
         handshake = (deadline, clock)
+    }
+
+    // MARK: Survey expiry
+
+    /// A survey not activated by the descriptor's deadline moves itself to `expired`, so no tap is
+    /// billed on a form that can no longer open. The time counts in the foreground only, like the
+    /// handshake clocks. A lead form never schedules this: the app's `open` expires it.
+    private func startExpiryIfSurvey() {
+        guard experience.type == .preferenceCollector else { return }
+        let remainingMs: Int
+        if let deadline = experience.deadlineMonotonicNs {
+            let leftNs = deadline > monotonicNowNs() ? deadline - monotonicNowNs() : 0
+            remainingMs = Int(min(leftNs / 1_000_000, UInt64(Int.max)))
+        } else {
+            remainingMs = max(Int(min(experience.expiresAt.timeIntervalSince(now()) * 1000, Double(Int.max / 2))), 0)
+        }
+        expiryClock = startPausable(timeoutMs: remainingMs) { [weak self] in
+            self?.surveyDeadlinePassed()
+        }
+    }
+
+    private func surveyDeadlinePassed() {
+        expiryClock = nil
+        guard !isDisposed, !activated, !isFinished else { return }
+        expireIfPastDeadline()
+    }
+
+    private func pauseExpiry() {
+        guard var clock = expiryClock else { return }
+        pause(&clock)
+        expiryClock = clock
+    }
+
+    private func resumeExpiry() {
+        guard var clock = expiryClock else { return }
+        resume(&clock)
+        expiryClock = clock
+    }
+
+    private func cancelExpiry() {
+        expiryClock?.timer?.cancel()
+        expiryClock = nil
     }
 
     /// Stops the running clock when the page's answer `wireType` is one that ends it.
@@ -583,6 +634,7 @@ public final class LeadFormController {
             transport.send(text)
         }
         isDisposed = true
+        cancelExpiry()
         stopClocks()
         tearDownTransport()
         state = .disposed
@@ -848,6 +900,8 @@ public final class LeadFormController {
             activated = true
             context.activatedEvents = Set(events.keys)
             tracking.activated(events: events)
+            stepEvents?.activatedAgain()
+            cancelExpiry()
             // A survey asks the app for no values: no prefill is exchanged and it is ready at once.
             set(.readyToShow)
             if surfaceVisible {
@@ -860,9 +914,12 @@ public final class LeadFormController {
             }
             guard state == .submitting else { return }
             set(.submitted(leadId: responseId, submittedAt: submittedAt))
-        case .stepEvent, .stageReached:
-            // Step events are fired by K3.
-            break
+        case let .stepEvent(stepId, url):
+            stepEvents?.stepEvent(stepId: stepId, url: url)
+        case let .stageReached(stepId):
+            if let url = stepEvents?.reached(stepId: stepId) {
+                tracking.fire(url: url, label: LeadFormBridge.Limits.stageReachName)
+            }
         }
     }
 
@@ -992,7 +1049,10 @@ public final class LeadFormController {
         guard !isDisposed, newState != state else { return }
         state = newState
         switch newState {
-        case .failed, .expired:
+        case .failed(_, retryable: false), .expired:
+            cancelExpiry()
+            fallthrough
+        case .failed:
             // A form that can no longer be shown stops counting against the hidden-form bound, and
             // nothing is waited for any more.
             stopClocks()

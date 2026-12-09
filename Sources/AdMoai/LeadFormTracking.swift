@@ -61,6 +61,12 @@ final class LeadFormTracking {
     /// added once, here, so every retry sends the same address.
     func event(_ name: LeadFormEvent) {
         guard let given = urls[name], fired.insert(name).inserted else { return }
+        fire(url: given, label: name.rawValue)
+    }
+
+    /// Sends `given` with the timing values every form event carries, off the main actor and with
+    /// the same retry schedule. `label` names the event in the failure log; the URL is never logged.
+    func fire(url given: URL, label: String) {
         let url = timing.flatMap { URL(string: $0.appended(to: given.absoluteString, formLoadMs: formLoadMs)) } ?? given
         let send = send
         let delays = retryDelaysMs
@@ -77,7 +83,7 @@ final class LeadFormTracking {
                 guard attempt < delays.count else { break }
                 try? await Task.sleep(nanoseconds: UInt64(delays[attempt]) * 1_000_000)
             }
-            logger.warning("Lead form event \(name.rawValue, privacy: .public) could not be reported")
+            logger.warning("Lead form event \(label, privacy: .public) could not be reported")
         }
     }
 }
