@@ -10,6 +10,10 @@ import Testing
 //   after dropping imports and comments and collapsing whitespace, the copy `DocumentedAPITests`
 //   compiles between its `README-BEGIN` / `README-END` markers. A README without that section has
 //   no listing to keep in step, so the test has nothing to compare.
+// Scenario: The Swift blocks of README "## Preference Collector surveys" (all its subsections, in order)
+//   equal, after the same normalisation, the copy `SurveyReadmeTests` compiles between its
+//   `SURVEY-README-BEGIN` / `SURVEY-README-END` markers, minus the `#if` / `#endif` lines that guard
+//   its UIKit-only listing. A README without that section has nothing to compare.
 struct ReadmeListingTests {
     private static let packageRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -44,6 +48,29 @@ struct ReadmeListingTests {
             }
         }
         return blocks
+    }
+
+    /// Every fenced Swift block of the `## Preference Collector surveys` section (all its subsections),
+    /// in order, joined into one listing. Nil when the README has no such section.
+    static func surveyBlocks(_ readme: String) -> [String]? {
+        let lines = readme.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces).lowercased() == "## preference collector surveys"
+        }) else { return nil }
+        var result: [String] = []
+        var inBlock = false
+        for line in lines[(start + 1)...] {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if !inBlock, trimmed.hasPrefix("## ") {
+                break
+            }
+            if trimmed.hasPrefix("```") {
+                inBlock = !inBlock && trimmed == "```swift"
+            } else if inBlock {
+                result.append(line)
+            }
+        }
+        return result
     }
 
     /// The lines between `// README-BEGIN: name` and `// README-END: name`. Nil when a marker is missing.
@@ -112,5 +139,24 @@ struct ReadmeListingTests {
             let difference = Self.firstDifference(readme: blocks[index], copy: copy)
             #expect(difference == nil, "\(name): \(difference ?? "")")
         }
+    }
+
+    @Test func theCompiledSurveyCopyEqualsTheReadmeSection() throws {
+        let readme = try Self.read("README.md")
+        guard let blocks = Self.surveyBlocks(readme) else {
+            return // no "## Preference Collector surveys" section in this README: nothing to keep in step
+        }
+        try #require(!blocks.isEmpty, "README Preference Collector surveys must hold Swift examples")
+        let source = try Self.read("Tests/AdMoaiTests/SurveyReadmeTests.swift")
+        let lines = source.components(separatedBy: "\n")
+        let begin = try #require(lines.firstIndex { $0.contains("// SURVEY-README-BEGIN") })
+        let end = try #require(lines.firstIndex { $0.contains("// SURVEY-README-END") })
+        try #require(begin < end, "SurveyReadmeTests.swift lacks its SURVEY-README-BEGIN / SURVEY-README-END markers")
+        let copy = lines[(begin + 1) ..< end].filter {
+            let line = $0.trimmingCharacters(in: .whitespaces)
+            return !line.hasPrefix("#if ") && line != "#endif"
+        }
+        let difference = Self.firstDifference(readme: blocks, copy: copy)
+        #expect(difference == nil, "surveys: \(difference ?? "")")
     }
 }
