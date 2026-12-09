@@ -326,15 +326,31 @@ struct FormLifecycleTests {
         #expect(h.transport.loads.count == 1)
     }
 
-    // Scenario: Time in the background does not count towards a survey's deadline
-    @Test func timeInTheBackgroundDoesNotCountTowardsASurveysDeadline() {
+    // Scenario: A survey whose deadline passed while the app was away expires when the app comes back
+    @Test func aSurveyWhoseDeadlinePassedWhileTheAppWasAwayExpiresWhenTheAppComesBack() {
         let h = Harness(.preferenceCollector)
         h.prepare()
         h.controller.appDidEnterBackground()
         h.monotonic.advance(ms: Self.deadlineMs * 2)
         h.scheduler.advance(ms: Self.deadlineMs * 2)
+        #expect(h.controller.state == .prepared)
+        h.controller.appWillEnterForeground()
+        #expect(h.controller.state == .expired)
+    }
+
+    // Scenario: Time in the background still counts towards a survey's deadline
+    @Test func timeInTheBackgroundStillCountsTowardsASurveysDeadline() {
+        let h = Harness(.preferenceCollector)
+        h.prepare()
+        let half = Self.deadlineMs / 2
+        h.controller.appDidEnterBackground()
+        h.monotonic.advance(ms: half)
+        h.scheduler.advance(ms: half)
         h.controller.appWillEnterForeground()
         #expect(h.controller.state == .prepared)
+        h.monotonic.advance(ms: Self.deadlineMs - half + 1)
+        h.scheduler.advance(ms: Self.deadlineMs - half + 1)
+        #expect(h.controller.state == .expired)
     }
 
     // Scenario: An opened survey is governed by its session, not by the preparation deadline

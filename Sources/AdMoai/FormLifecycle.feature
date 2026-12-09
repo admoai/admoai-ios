@@ -42,10 +42,15 @@ Feature: A survey reports each step once, expires before a dead tap, and recover
     Then the controller moves to expired without any call from the app
     And its page is released and it never prepares again
 
-  Scenario: Time in the background does not count towards a survey's deadline
+  Scenario: A survey whose deadline passed while the app was away expires when the app comes back
     Given a prepared survey that was never opened
     When the app spends longer than the deadline in the background and comes back
-    Then the survey has not expired
+    Then the survey moves to expired at once, without a tap
+
+  Scenario: Time in the background still counts towards a survey's deadline
+    Given a prepared survey that was never opened
+    When the app spends part of the deadline in the background and comes back
+    Then the survey expires when the rest of the deadline has passed in the foreground
 
   Scenario: An opened survey is governed by its session, not by the preparation deadline
     Given a survey that was activated before its deadline

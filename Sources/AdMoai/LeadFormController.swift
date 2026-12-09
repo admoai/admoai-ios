@@ -535,8 +535,9 @@ public final class LeadFormController {
     // MARK: Survey expiry
 
     /// A survey not activated by the descriptor's deadline moves itself to `expired`, so no tap is
-    /// billed on a form that can no longer open. The time counts in the foreground only, like the
-    /// handshake clocks. A lead form never schedules this: the app's `open` expires it.
+    /// billed on a form that can no longer open. The deadline is real time (the preparation token
+    /// expires on the server whatever the app does): the timer sleeps with the app, and coming back
+    /// judges the deadline at once. A lead form never schedules this: the app's `open` expires it.
     private func startExpiryIfSurvey() {
         guard experience.type == .preferenceCollector else { return }
         let remainingMs: Int
@@ -563,10 +564,13 @@ public final class LeadFormController {
         expiryClock = clock
     }
 
+    /// Back in the foreground: a deadline that passed while the app was away expires the survey
+    /// now; otherwise the timer restarts on the time really left.
     private func resumeExpiry() {
-        guard var clock = expiryClock else { return }
-        resume(&clock)
-        expiryClock = clock
+        guard expiryClock != nil else { return }
+        cancelExpiry()
+        guard !isDisposed, !activated, !isFinished, !expireIfPastDeadline() else { return }
+        startExpiryIfSurvey()
     }
 
     private func cancelExpiry() {
