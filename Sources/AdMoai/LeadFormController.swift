@@ -170,7 +170,7 @@ public final class LeadFormController {
     var modalHost: AnyObject?
     let transport: LeadFormTransport
 
-    private let experience: LeadGenerationExperience
+    private let experience: FormExperience
     private let logger: Logger
     private let now: () -> Date
     private let monotonicNowNs: () -> UInt64
@@ -212,8 +212,41 @@ public final class LeadFormController {
     /// order): it is counted when the link reaches the app, and never if it does not.
     private var websiteClickWaitingForLink = false
 
-    init(
+    /// The kind of form this controller drives: a Lead Generation form or a survey.
+    public var formType: FormExperienceType {
+        experience.type
+    }
+
+    convenience init(
         experience: LeadGenerationExperience,
+        presentation: LeadFormPresentation,
+        transport: LeadFormTransport,
+        logger: Logger,
+        now: @escaping () -> Date = Date.init,
+        monotonicNowNs: @escaping () -> UInt64 = MonotonicClock.nowNs,
+        scheduler: LeadFormScheduler? = nil,
+        optIn: InteractiveExperienceBox = InteractiveExperienceBox(),
+        prefillTimeoutMs: Int = LeadFormBridge.Limits.prefillLookupTimeoutMs,
+        fireTracking: @escaping LeadFormTracking.Send = { _, done in done(true) },
+        retryDelaysMs: [Int] = LeadFormTracking.defaultRetryDelaysMs
+    ) {
+        self.init(
+            form: FormExperience(lead: experience),
+            presentation: presentation,
+            transport: transport,
+            logger: logger,
+            now: now,
+            monotonicNowNs: monotonicNowNs,
+            scheduler: scheduler,
+            optIn: optIn,
+            prefillTimeoutMs: prefillTimeoutMs,
+            fireTracking: fireTracking,
+            retryDelaysMs: retryDelaysMs
+        )
+    }
+
+    init(
+        form experience: FormExperience,
         presentation: LeadFormPresentation,
         transport: LeadFormTransport,
         logger: Logger,
@@ -727,6 +760,10 @@ public final class LeadFormController {
                 sendActivate()
             }
         case let .activated(_, keys, events):
+            guard experience.type == .leadGeneration else {
+                pageIsOfAnotherType()
+                return
+            }
             if case .failed(_, retryable: true) = state, !activated {
                 resumeAfterPageRecovered()
                 set(.activating)
@@ -791,9 +828,47 @@ public final class LeadFormController {
             guard state == .submitting else { return }
             set(surfaceVisible ? .visible : .readyToShow)
         case let .submitted(leadId, submittedAt):
+            guard experience.type == .leadGeneration else {
+                pageIsOfAnotherType()
+                return
+            }
             guard state == .submitting else { return }
             set(.submitted(leadId: leadId, submittedAt: submittedAt))
+        case let .surveyActivated(_, events):
+            guard experience.type == .preferenceCollector else {
+                pageIsOfAnotherType()
+                return
+            }
+            if case .failed(_, retryable: true) = state, !activated {
+                resumeAfterPageRecovered()
+                set(.activating)
+            }
+            guard state == .activating, !activated else { return }
+            stopClock(onAnswer: "activated")
+            activated = true
+            context.activatedEvents = Set(events.keys)
+            tracking.activated(events: events)
+            // A survey asks the app for no values: no prefill is exchanged and it is ready at once.
+            set(.readyToShow)
+            if surfaceVisible {
+                showIfReady()
+            }
+        case let .surveySubmitted(responseId, submittedAt):
+            guard experience.type == .preferenceCollector else {
+                pageIsOfAnotherType()
+                return
+            }
+            guard state == .submitting else { return }
+            set(.submitted(leadId: responseId, submittedAt: submittedAt))
         }
+    }
+
+    /// The page answered as a form of another type than the descriptor this controller was made
+    /// for: it is not the form the viewer tapped, so it is never shown.
+    private func pageIsOfAnotherType() {
+        logger.warning("Form closed: the page is not of the type its descriptor names")
+        guard !isFinished else { return }
+        set(.failed(errorCode: "bridge_error", retryable: false))
     }
 
     /// The first `bridge_ready` is answered with `initialize`. A later one means the page reloaded:

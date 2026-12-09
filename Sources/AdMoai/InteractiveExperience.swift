@@ -241,10 +241,18 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     }
 
     /// Declares, or withdraws, that the app shows surveys.
+    ///
+    /// Withdrawing it disposes every live survey; lead forms are untouched.
     func setPreferenceCollector(_ declared: Bool) {
         lock.lock()
-        defer { lock.unlock() }
+        let withdrawn = preferenceCollectorDeclared && !declared
         preferenceCollectorDeclared = declared
+        let controllers = withdrawn ? live.compactMap(\.controller) : []
+        lock.unlock()
+        guard !controllers.isEmpty else { return }
+        Task { @MainActor in
+            controllers.filter { $0.formType == .preferenceCollector }.forEach { $0.dispose() }
+        }
     }
 
     /// The app declared surveys AND the platform has a secure form view.
