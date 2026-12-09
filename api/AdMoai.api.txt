@@ -36,9 +36,11 @@ AdMoai.config  property  var config: SDKConfig { get }
 AdMoai.createRequestBuilder()  method  func createRequestBuilder() -> DecisionRequestBuilder
 AdMoai.deviceConfig  property  var deviceConfig: DeviceConfig { get }
 AdMoai.disableInteractiveExperiences()  method  func disableInteractiveExperiences()
+AdMoai.disablePreferenceCollector()  method  func disablePreferenceCollector()
 AdMoai.disposeAllLeadForms()  method  @MainActor func disposeAllLeadForms()
 AdMoai.enableDeviceCategoryCollection()  method  mutating func enableDeviceCategoryCollection()
 AdMoai.enableInteractiveExperiences(valueProvider:)  method  func enableInteractiveExperiences(valueProvider: any LeadFormValueProvider)
+AdMoai.enablePreferenceCollector()  method  func enablePreferenceCollector()
 AdMoai.fireAssetTap(tracking:)  method  func fireAssetTap(tracking: Tracking)
 AdMoai.fireClick(tracking:key:)  method  func fireClick(tracking: Tracking, key: String = "default")
 AdMoai.fireClose(tracking:)  method  func fireClose(tracking: Tracking)
@@ -53,6 +55,7 @@ AdMoai.getHttpRequest(_:)  method  func getHttpRequest(_ request: DecisionReques
 AdMoai.init(config:userConfig:sessionId:)  init  init(config: SDKConfig, userConfig: UserConfig? = nil, sessionId: String? = nil)
 AdMoai.interactiveExperiencesEnabled  property  var interactiveExperiencesEnabled: Bool { get }
 AdMoai.makeLeadFormController(for:presentation:)  method  @MainActor func makeLeadFormController(for experience: LeadGenerationExperience, presentation: LeadFormPresentation) -> LeadFormController?
+AdMoai.preferenceCollectorEnabled  property  var preferenceCollectorEnabled: Bool { get }
 AdMoai.requestAds(_:)  method  func requestAds(_ request: DecisionRequest) async throws -> APIResponse<DecisionResponse>
 AdMoai.resetAppConfig()  method  mutating func resetAppConfig()
 AdMoai.resetDeviceConfig()  method  mutating func resetDeviceConfig()
@@ -184,6 +187,7 @@ Creative  struct  struct Creative
 Creative.advertiser  property  let advertiser: Advertiser
 Creative.contents  property  let contents: [Content]
 Creative.delivery  property  let delivery: String?
+Creative.formExperience  property  let formExperience: FormExperience?
 Creative.getSkipOffset()  method  func getSkipOffset() -> String?
 Creative.getVastTagUrl(mediaType:mediaDelivery:)  method  func getVastTagUrl(mediaType: String? = nil, mediaDelivery: String? = nil) -> String?
 Creative.getVastXmlBase64(mediaType:mediaDelivery:)  method  func getVastXmlBase64(mediaType: String? = nil, mediaDelivery: String? = nil) -> String?
@@ -346,6 +350,24 @@ DistanceBounds.init(north:south:east:west:)  init  init(north: Double, south: Do
 DistanceBounds.north  property  let north: Double
 DistanceBounds.south  property  let south: Double
 DistanceBounds.west  property  let west: Double
+FormExperience  struct  struct FormExperience
+FormExperience.==(_:_:)  operator  static func == (lhs: FormExperience, rhs: FormExperience) -> Bool
+FormExperience.customMirror  property  var customMirror: Mirror { get }
+FormExperience.debugDescription  property  var debugDescription: String { get }
+FormExperience.description  property  var description: String { get }
+FormExperience.expiresAt  property  let expiresAt: Date
+FormExperience.formId  property  let formId: String
+FormExperience.formInstanceId  property  let formInstanceId: String
+FormExperience.preparedVersionId  property  let preparedVersionId: String
+FormExperience.type  property  let type: FormExperienceType
+FormExperienceType  struct  struct FormExperienceType
+FormExperienceType.description  property  var description: String { get }
+FormExperienceType.encode(to:)  method  func encode(to encoder: any Encoder) throws
+FormExperienceType.init(from:)  init  init(from decoder: any Decoder) throws
+FormExperienceType.init(rawValue:)  init  init(rawValue: String)
+FormExperienceType.leadGeneration  static property  static let leadGeneration: FormExperienceType
+FormExperienceType.preferenceCollector  static property  static let preferenceCollector: FormExperienceType
+FormExperienceType.rawValue  property  let rawValue: String
 Format  enum  enum Format
 Format.init(rawValue:)  init  init?(rawValue: String)
 Format.native  case  case native
@@ -382,6 +404,7 @@ InteractiveExperience.unsupported(type:)  case  case unsupported(type: String?)
 InteractiveExperienceCapability  struct  struct InteractiveExperienceCapability
 InteractiveExperienceCapability.availableAttributeKeys  property  let availableAttributeKeys: [StandardAttributeKey]
 InteractiveExperienceCapability.supported  property  let supported: Bool
+InteractiveExperienceCapability.supportedTypes  property  let supportedTypes: [FormExperienceType]?
 JourneyOpt  enum  enum JourneyOpt
 JourneyOpt.fromWire(_:)  static method  static func fromWire(_ raw: String?) -> JourneyOpt?
 JourneyOpt.init(from:)  init  init(from decoder: any Decoder) throws

@@ -746,7 +746,7 @@ public class DecisionRequestBuilder {
         let interactiveExperience = interactiveExperienceBox?.capability()
         if interactiveExperience != nil, (apiVersion ?? "") < "2025-11-01" {
             logger?.warning(
-                "Interactive experiences are enabled but SDKConfig.apiVersion is older than 2025-11-01 or nil; Lead Generation is only served on 2025-11-01."
+                "Interactive experiences are enabled but SDKConfig.apiVersion is older than 2025-11-01 or nil; Lead Generation and surveys are only served on 2025-11-01."
             )
         }
         return DecisionRequest(

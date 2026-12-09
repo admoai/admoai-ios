@@ -66,6 +66,12 @@ public struct Creative: Decodable {
     /// Opening it is the app's job, and it only happens after the app opted in with
     /// ``AdMoai/enableInteractiveExperiences(valueProvider:)``.
     public let interactiveExperience: InteractiveExperience?
+    /// The form this creative opens when tapped, of any type this SDK can open: a Lead Generation
+    /// form or a survey.
+    /// `nil` when the creative carries no form, or one that is malformed or of a type this SDK does
+    /// not know; decoding never fails the creative. Present whether or not the app declared the
+    /// type: the app is sent a survey only after ``AdMoai/enablePreferenceCollector()``.
+    public let formExperience: FormExperience?
 }
 
 extension Creative {
@@ -95,6 +101,12 @@ extension Creative {
         self.vast = try? c.decode(VastData.self, forKey: .vast)
         self.journey = try? c.decode(CreativeJourney.self, forKey: .journey)
         self.interactiveExperience = InteractiveExperience.read(
+            from: c,
+            forKey: CodingKeys.interactiveExperience,
+            anchor: decoder.userInfo[ServerTimeAnchor.userInfoKey] as? ServerTimeAnchor,
+            timing: DecisionTimingTag(from: decoder).timing
+        )
+        self.formExperience = FormExperience.read(
             from: c,
             forKey: CodingKeys.interactiveExperience,
             anchor: decoder.userInfo[ServerTimeAnchor.userInfoKey] as? ServerTimeAnchor,
