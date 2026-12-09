@@ -37,11 +37,13 @@ struct FormExperienceTests {
         try #require(try fixtureObject("decision/creative-descriptor.json")["interactiveExperience"] as? [String: Any])
     }
 
-    /// The survey descriptor: the lead one with the survey type and no prefill keys (PC-BR-138).
+    /// The contract's survey descriptor: the lead keys minus `prefillAttributeKeys` (PC-BR-138).
     private func surveyDescriptor(with changes: [String: Any?] = [:]) throws -> [String: Any] {
-        var object = try leadDescriptor()
-        object["type"] = "preference_collector"
-        object.removeValue(forKey: "prefillAttributeKeys")
+        var object = try #require(
+            try fixtureObject("decision/creative-descriptor-preference-collector.json")["interactiveExperience"]
+                as? [String: Any]
+        )
+        #expect(object.keys.contains("prefillAttributeKeys") == false)
         for (key, value) in changes {
             if let value {
                 object[key] = value
@@ -216,8 +218,8 @@ struct FormExperienceTests {
         let form = try #require(creatives[1].formExperience)
 
         #expect(form.type == .preferenceCollector)
-        #expect(form.formId == "form_01KG000000000000000000F001")
-        #expect(form.preparedVersionId == "form_version_01KG000000000000000000V002")
+        #expect(form.formId == "form_01KG000000000000000000F101")
+        #expect(form.preparedVersionId == "form_version_01KG000000000000000000V101")
         #expect(form.formInstanceId == "form_instance_01KG000000000000000000N001")
         #expect(form.expiresAt == Date(timeIntervalSince1970: 1_794_496_500))
         #expect(form.prefillAttributeKeys.isEmpty)

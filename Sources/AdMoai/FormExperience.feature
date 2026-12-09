@@ -55,7 +55,7 @@ Feature: An app declares surveys explicitly, and survey descriptors are decoded 
     Then that request lists preference_collector
 
   Scenario: A survey descriptor is a form experience, and the existing enum still reads it as unsupported
-    Given a response whose second creative carries a preference_collector descriptor
+    Given a response whose second creative carries the preference_collector descriptor of creative-descriptor-preference-collector.json
     When the app decodes the response
     Then that creative's formExperience is a preferenceCollector form with the descriptor's ids and expiry and no prefill keys
     And its interactiveExperience is unsupported with type preference_collector

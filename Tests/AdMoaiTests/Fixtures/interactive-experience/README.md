@@ -7,7 +7,8 @@ descriptor fixtures. Identical to adhub main at `b1e28e23d` (the pack merged wit
 #7170).
 
 `decision/request-types-*.json` (the per-type declaration, `supportedTypes`) are copies from the
-engine's G1 branch of admoai/adhub#8195 at `68e326cc6`, re-checked when it merges.
+engine's G1 branch of admoai/adhub#8195 at `68e326cc6`, re-checked when it merges. `decision/creative-descriptor-preference-collector.json` is a copy from
+the contract pack branch `feat/preference-collector-contract-pack` at `04be350289` (F2).
 
 `bridge-messages.json`, `error-codes.json` and `bridge/**` (the bridge fixtures, from
 `fixtures/bridge/**`) are vendored the same way, also identical to adhub main at `60e9994b1`
