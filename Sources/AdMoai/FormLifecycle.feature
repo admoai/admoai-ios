@@ -52,6 +52,17 @@ Feature: A survey reports each step once, expires before a dead tap, and recover
     When the preparation deadline passes
     Then the survey does not expire by itself
 
+  Scenario: A tapped survey is judged by open, not by its own expiry
+    Given a prepared survey the viewer tapped, so the app called open
+    When the descriptor's deadline passes before the page answers activated
+    Then the survey does not expire by itself
+
+  Scenario: The lead opt-out closes lead forms and leaves surveys open
+    Given a live survey and a live lead form
+    When the app opts out of lead forms
+    Then the lead form is disposed and the survey is not
+    And a user change still disposes the survey
+
   Scenario: A lead form keeps expiring only when the app calls it
     Given a prepared lead form that was never opened
     When the descriptor's deadline passes

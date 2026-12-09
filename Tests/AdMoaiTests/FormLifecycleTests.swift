@@ -132,7 +132,11 @@ struct FormLifecycleTests {
         let fired = Fired()
         let controller: LeadFormController
 
-        init(_ type: FormExperienceType, withTiming: Bool = false) {
+        init(
+            _ type: FormExperienceType,
+            withTiming: Bool = false,
+            optIn: InteractiveExperienceBox = InteractiveExperienceBox()
+        ) {
             let monotonic = monotonic
             let fired = fired
             let timing = DecisionTiming(latencyMs: 87, requestId: "8f14e45f-ceea-467a-9575-a1d4b0e3c7a1")
@@ -155,6 +159,7 @@ struct FormLifecycleTests {
                 logger: Logger(subsystem: "test", category: "FormLifecycleTests"),
                 monotonicNowNs: { monotonic.ns },
                 scheduler: scheduler,
+                optIn: optIn,
                 fireTracking: { url, done in
                     fired.add(url)
                     done(true)
@@ -339,6 +344,40 @@ struct FormLifecycleTests {
         h.monotonic.advance(ms: Self.deadlineMs * 2)
         h.scheduler.advance(ms: Self.deadlineMs * 2)
         #expect(h.controller.state == .visible)
+    }
+
+    // Scenario: A tapped survey is judged by open, not by its own expiry
+    @Test func aTappedSurveyIsJudgedByOpenNotByItsOwnExpiry() {
+        let h = Harness(.preferenceCollector)
+        h.prepare()
+        h.controller.open()
+        #expect(h.controller.state == .activating)
+        h.monotonic.advance(ms: Self.deadlineMs * 2)
+        h.scheduler.advance(ms: Self.deadlineMs * 2)
+        #expect(h.controller.state != .expired)
+    }
+
+    // Scenario: The lead opt-out closes lead forms and leaves surveys open
+    @Test func theLeadOptOutClosesLeadFormsAndLeavesSurveysOpen() async {
+        final class Provider: LeadFormValueProvider {
+            let availableKeys: Set<StandardAttributeKey> = [.email]
+        }
+        let box = InteractiveExperienceBox()
+        box.set(Provider())
+        box.setPreferenceCollector(true)
+        let survey = Harness(.preferenceCollector, optIn: box)
+        let lead = Harness(.leadGeneration, optIn: box)
+
+        box.set(nil)
+        await Self.waitUntil { lead.controller.state == .disposed }
+        await Self.settle()
+        #expect(lead.controller.state == .disposed)
+        #expect(survey.controller.state != .disposed)
+
+        // A user change still closes both.
+        box.userDidChange()
+        await Self.waitUntil { survey.controller.state == .disposed }
+        #expect(survey.controller.state == .disposed)
     }
 
     // Scenario: A lead form keeps expiring only when the app calls it

@@ -359,6 +359,9 @@ public final class LeadFormController {
     /// (the same load is reused, never a second one).
     public func open() {
         guard !isDisposed else { return }
+        // After the tap, only open() judges the deadline, as for a lead form: a survey's own
+        // expiry runs only while it waits untapped.
+        cancelExpiry()
         // Opening is not hidden prewarm: the form stops counting against the bound, or leaves its queue.
         optIn.hiddenFormGate.release(self)
         switch state {
