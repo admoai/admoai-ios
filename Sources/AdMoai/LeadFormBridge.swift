@@ -467,9 +467,8 @@ enum LeadFormBridge {
             FormExperienceType.leadGeneration.rawValue,
             FormExperienceType.preferenceCollector.rawValue,
         ]
-        /// A survey response's receipt id: a ULID behind a prefix that is never `lead_` (T6).
-        // TODO(#8183): replace with the exact prefix the contract pack (F2) fixes for survey responses.
-        static let responseIdPattern = "^(?!lead_)[a-z][a-z0-9]*_[0-9A-HJKMNP-TV-Z]{26}$"
+        /// A survey response's receipt id: `response_` and a ULID, never `lead_` (T6, ruling R20).
+        static let responseIdPattern = "^response_[0-9A-HJKMNP-TV-Z]{26}$"
 
         static let rules: [Rule] = [
             Rule(type: "initialize", direction: .appToRuntime, after: ["bridge_ready"], fields: [

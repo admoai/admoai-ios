@@ -11,7 +11,7 @@ import Testing
 struct FormControllerTests {
     private static let config = SDKConfig(baseUrl: "https://api.mock.admoai.com", apiVersion: "2025-11-01")
     private static let instanceId = "form_instance_01KG000000000000000000N001"
-    private static let surveyReceipt = "pcr_01KG000000000000000000R001"
+    private static let surveyReceipt = "response_01KG000000000000000000R001"
     private static let leadReceipt = "lead_01KG000000000000000000W001"
 
     private final class FakeTransport: LeadFormTransport {
