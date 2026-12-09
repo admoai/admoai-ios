@@ -17,6 +17,8 @@ the identity the SDK minted for one controller; `bridge/invalid/**` are messages
 refused. `bridge/tolerated/**` are prefill entries the form drops while still answering
 `prefill_applied` (adhub #7299 and #7321, which adds a `__proto__` key; outcome in each
 `.outcome.json`); the SDK never sends them either.
+The F2 additions (`bridge-messages.json` and the 11 new `bridge/**` fixtures) are copies from the
+contract pack branch `feat/preference-collector-contract-pack` at `04be350289`.
 `LeadFormBridgeTests` asserts the SDK's table equals
 `bridge-messages.json` with no exceptions.
 

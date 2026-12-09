@@ -101,7 +101,7 @@ struct LeadFormBridgeTests {
     // Scenario 1
     @Test func everyValidMessageFromTheFormIsAccepted() throws {
         let paths = try files(in: "bridge/runtime-to-app")
-        #expect(paths.count == 12)
+        #expect(paths.count == 16)
         for path in paths {
             let type = try type(ofFixture: path)
             let rule = try #require(LeadFormBridge.Limits.rule(for: type))
@@ -129,7 +129,7 @@ struct LeadFormBridgeTests {
     // Scenario 2
     @Test func everyInvalidMessageFromTheFormIsRefused() throws {
         let paths = try files(in: "bridge/invalid/runtime-to-app")
-        #expect(paths.count == 10)
+        #expect(paths.count == 17)
         for path in paths {
             // Every predecessor is satisfied, so the refusal is about the message itself.
             let result = try incoming(text(path), exchanged: everyType)
@@ -532,11 +532,15 @@ struct LeadFormBridgeTests {
             "direction": .string(rule.direction.rawValue),
             "after": .array(rule.after.map { .string($0) }),
             "payload": .object(Dictionary(uniqueKeysWithValues: rule.fields.map { ($0.name, render($0)) })),
-        ])
+        ].merging(rule.exactlyOneOf.map { ["exactlyOneOf": .array($0.map { .string($0) })] } ?? [:]) { $1 })
     }
 
     private static func render(_ field: LeadFormBridge.Field) -> JSONValue {
-        var object: [String: JSONValue] = ["type": .string(field.kind.rawValue), "required": .bool(field.required)]
+        var object: [String: JSONValue] = ["type": .string(field.kind.rawValue)]
+        // The contract writes `required: true` and leaves an optional field without the key.
+        if field.required {
+            object["required"] = .bool(true)
+        }
         if let values = field.enumValues {
             object["enum"] = .array(values.map { .string($0) })
         }
@@ -548,6 +552,9 @@ struct LeadFormBridgeTests {
         }
         if field.fromPrefillKeys {
             object[field.kind == .stringMap ? "keysFrom" : "itemsFrom"] = .string("prefillKeys")
+        }
+        if let when = field.presentWhen {
+            object["presentWhen"] = .object(when.mapValues { .array($0.map { .string($0) }) })
         }
         if let unique = field.uniqueBy {
             object["uniqueBy"] = .string(unique)

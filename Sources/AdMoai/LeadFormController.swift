@@ -860,6 +860,9 @@ public final class LeadFormController {
             }
             guard state == .submitting else { return }
             set(.submitted(leadId: responseId, submittedAt: submittedAt))
+        case .stepEvent, .stageReached:
+            // Step events are fired by K3.
+            break
         }
     }
 
