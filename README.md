@@ -2689,89 +2689,39 @@ these differences:
 - **The Website button** is offered only when the advertiser turned it on in the survey's confirmation, and only on the confirmation after completion. It counts as in Lead Generation step 8.
 - **Visibility.** As for Lead Generation on iOS: the SDK sees the form's view on screen, so there is no `setVisible`.
 
-The listing opens a survey full screen. For the loading UI, the retry offer and the inline close
-control, copy `showLoading`, `offerRetry` and `addCloseControl` from the Lead Generation Quick
-start; an inline survey adds `controller.formView` as in Step 4 of Lead Generation.
+The Lead Generation Quick start's `LeadFormHost` opens surveys unchanged once Step 1 declared them.
+Add ONE branch at the top of its `loadAd`, before `switch creative.interactiveExperience`: a
+survey's `interactiveExperience` reads `.unsupported`, so without the branch the host drops it.
 
 ```swift
-import AdMoai
-import SafariServices
-import UIKit
-
-/// Opens a served survey full screen. Close, expiry and a final failure all end in `dispose()`.
-@MainActor
-final class SurveyHost: LeadFormControllerDelegate {
-    private let sdk: AdMoai
-    private weak var presenter: UIViewController?
-    private var controller: LeadFormController?
-
-    init(sdk: AdMoai, presenter: UIViewController) {
-        self.sdk = sdk
-        self.presenter = presenter
+if creative.formExperience != nil {
+    let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
+    guard let controller = ads.sdk.makeFormController(for: creative, presentation: presentation) else {
+        return                                   // not declared, or no secure form view: do not show it
     }
-
-    /// Call it when a creative is chosen. False: do not show this creative.
-    func prepare(_ creative: Creative) -> Bool {
-        guard creative.formExperience != nil,
-              let controller = sdk.makeFormController(for: creative, presentation: .fullScreen) else {
-            return false                             // never shown: see step 2
-        }
-        controller.delegate = self
-        self.controller = controller
-        controller.prepare()
-        return true
-    }
-
-    /// Call it when the creative is on screen.
-    func creativeDidAppear(_ creative: Creative) {
-        sdk.fireImpression(tracking: creative.tracking)
-    }
-
-    func creativeTapped(_ creative: Creative) {
-        guard let controller, presenter?.presentedViewController == nil else { return }
-        controller.open()                            // first: so a tap at the deadline fires no click
-        switch controller.state {
-        case .expired, .disposed, .failed(_, retryable: false):
-            controller.dispose()
-            return                                   // remove the ad or request a new one; no click
-        default:
-            break
-        }
-        sdk.fireClick(tracking: creative.tracking)   // once
-        presenter?.present(controller.formViewController, animated: true)
-    }
-
-    // MARK: LeadFormControllerDelegate
-
-    func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
-        switch state {
-        case .submitted:
-            if let receipt = state.responseId {
-                print("survey \(receipt)")
-            }
-        case .failed(_, retryable: false), .expired:
-            controller.dispose()
-        case .disposed:                              // closed by you or by the SDK
-            presenter?.dismiss(animated: true)
-            self.controller = nil
-            hideCreative()                           // or request a new ad
-        default:
-            break
-        }
-    }
-
-    func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-        controller.dispose()                         // the survey's Close or "Not now"
-    }
-
-    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
-        // Never inside the survey. Present it from the survey, which is on screen.
-        (presenter?.presentedViewController ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
-    }
-
-    private func hideCreative() {}                   // your own UI
+    controller.delegate = self
+    self.controller = controller
+    self.creative = creative
+    creativeUserGeneration = generation
+    render(creative)
+    controller.prepare()                         // optional: warms the survey while the creative is on screen
+    return
 }
 ```
+
+The survey's receipt is read in `LeadFormHost.leadFormController(_:didChange:)`, where the Quick
+start's `default` case covers `.submitted`; add a case before it:
+
+```swift
+case .submitted:
+    if let receipt = state.responseId {
+        print("survey \(receipt)")
+    }
+```
+
+Everything else is the Quick start's and applies unchanged: the tap order (`open()` before the
+click), the retry offer, the close control, links, and expiry or a final failure ending in
+`dispose()`.
 
 ### What the SDK reports
 

@@ -16,7 +16,8 @@ import Testing
 // Scenario: README "Preference Collector surveys" Steps 1 to 3: the Swift listings as in the README,
 //   without their import lines, between `SURVEY-README-BEGIN` and `SURVEY-README-END`.
 //   `ReadmeListingTests` compares them with the README, so the two cannot drift.
-// Scenario: The UIKit listing (the survey host) compiles only where UIKit and SafariServices exist.
+// Scenario: The two UIKit listings (the survey branch of the Quick start's `loadAd`, and the `.submitted` case)
+//   compile inside a test-only scaffold standing for the Quick start's `LeadFormHost`, only where UIKit exists.
 struct SurveyReadmeListing {
     // SURVEY-README-BEGIN
     // swiftformat:disable all
@@ -41,84 +42,81 @@ struct SurveyReadmeListing {
         creative.interactiveExperience == nil || creative.formExperience != nil
     }
 
-    #if canImport(UIKit) && canImport(SafariServices)
-        /// Opens a served survey full screen. Close, expiry and a final failure all end in `dispose()`.
-        @MainActor
-        final class SurveyHost: LeadFormControllerDelegate {
-            private let sdk: AdMoai
-            private weak var presenter: UIViewController?
-            private var controller: LeadFormController?
-
-            init(sdk: AdMoai, presenter: UIViewController) {
-                self.sdk = sdk
-                self.presenter = presenter
-            }
-
-            /// Call it when a creative is chosen. False: do not show this creative.
-            func prepare(_ creative: Creative) -> Bool {
-                guard creative.formExperience != nil,
-                      let controller = sdk.makeFormController(for: creative, presentation: .fullScreen) else {
-                    return false                             // never shown: see step 2
-                }
-                controller.delegate = self
-                self.controller = controller
-                controller.prepare()
-                return true
-            }
-
-            /// Call it when the creative is on screen.
-            func creativeDidAppear(_ creative: Creative) {
-                sdk.fireImpression(tracking: creative.tracking)
-            }
-
-            func creativeTapped(_ creative: Creative) {
-                guard let controller, presenter?.presentedViewController == nil else { return }
-                controller.open()                            // first: so a tap at the deadline fires no click
-                switch controller.state {
-                case .expired, .disposed, .failed(_, retryable: false):
-                    controller.dispose()
-                    return                                   // remove the ad or request a new one; no click
-                default:
-                    break
-                }
-                sdk.fireClick(tracking: creative.tracking)   // once
-                presenter?.present(controller.formViewController, animated: true)
-            }
-
-            // MARK: LeadFormControllerDelegate
-
-            func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
-                switch state {
-                case .submitted:
-                    if let receipt = state.responseId {
-                        print("survey \(receipt)")
-                    }
-                case .failed(_, retryable: false), .expired:
-                    controller.dispose()
-                case .disposed:                              // closed by you or by the SDK
-                    presenter?.dismiss(animated: true)
-                    self.controller = nil
-                    hideCreative()                           // or request a new ad
-                default:
-                    break
-                }
-            }
-
-            func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-                controller.dispose()                         // the survey's Close or "Not now"
-            }
-
-            func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
-                // Never inside the survey. Present it from the survey, which is on screen.
-                (presenter?.presentedViewController ?? presenter)?.present(SFSafariViewController(url: url), animated: true)
-            }
-
-            private func hideCreative() {}                   // your own UI
-        }
-    #endif
     // swiftformat:enable all
     // SURVEY-README-END
 }
+
+#if canImport(UIKit)
+    /// Test-only stand-in for the Quick start's `LeadFormHost`: the members the survey snippets use.
+    /// The snippets are the README's, verbatim, between their own markers.
+    @MainActor
+    final class SurveyLeadFormHostScaffold: LeadFormControllerDelegate {
+        final class Ads {
+            let sdk = AdMoai(config: SDKConfig(baseUrl: "https://api.admoai.com", apiVersion: "2025-11-01"))
+            var userGeneration = 0
+        }
+
+        private let ads = Ads()
+        private var creative: Creative?
+        private var controller: LeadFormController?
+        private var creativeUserGeneration = 0
+
+        private func render(_ creative: Creative) {}
+        private func hideCreative() {}
+
+        func loadAd(fullScreen: Bool) async throws {
+            let generation = ads.userGeneration
+            let request = ads.sdk.createRequestBuilder()
+                .addPlacement(key: "home", format: .native)
+                .build()
+            let response = try await ads.sdk.requestAds(request)
+            guard let creative = response.body.data?.first?.creatives?.first else { return }
+
+            // SURVEY-README-BEGIN
+            // swiftformat:disable all
+            if creative.formExperience != nil {
+                let presentation: LeadFormPresentation = fullScreen ? .fullScreen : .inline
+                guard let controller = ads.sdk.makeFormController(for: creative, presentation: presentation) else {
+                    return                                   // not declared, or no secure form view: do not show it
+                }
+                controller.delegate = self
+                self.controller = controller
+                self.creative = creative
+                creativeUserGeneration = generation
+                render(creative)
+                controller.prepare()                         // optional: warms the survey while the creative is on screen
+                return
+            }
+            // swiftformat:enable all
+            // SURVEY-README-END
+        }
+
+        func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+            switch state {
+            // SURVEY-README-BEGIN
+            // swiftformat:disable all
+            case .submitted:
+                if let receipt = state.responseId {
+                    print("survey \(receipt)")
+                }
+            // swiftformat:enable all
+            // SURVEY-README-END
+            default:
+                break
+            }
+        }
+
+        func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
+            controller.dispose()
+        }
+
+        func leadFormController(
+            _ controller: LeadFormController,
+            openExternalURL url: URL,
+            purpose: LeadFormLinkPurpose
+        ) {}
+    }
+#endif
 
 struct SurveyReadmeTests {
     // Scenario: A device that cannot host the form reports surveys as not enabled.
