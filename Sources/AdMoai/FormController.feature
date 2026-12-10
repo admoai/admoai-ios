@@ -71,6 +71,12 @@ Feature: One general entry point opens a survey through the existing form contro
     When the app withdraws the survey declaration
     Then the survey controller is disposed and the lead-form controller is not
 
+  Scenario: A survey created after the declaration was withdrawn is disposed at once
+    Given the app withdrew the survey declaration while a survey controller was being created
+    When the controller registers
+    Then it is disposed and never loads a page
+    And a lead-form controller created at the same time is not affected
+
   Scenario: Repeated open and a tap before preparation ends reuse the same survey page
     Given a survey controller that is still preparing
     When the app opens it twice

@@ -139,7 +139,12 @@ struct FormControllerTests {
         let scheduler = ManualScheduler()
         let controller: LeadFormController
 
-        init(_ type: FormExperienceType, box: InteractiveExperienceBox = InteractiveExperienceBox()) {
+        /// With no `box`, a survey gets one where surveys are declared, as `makeFormController` requires.
+        init(_ type: FormExperienceType, box given: InteractiveExperienceBox? = nil) {
+            let box = given ?? InteractiveExperienceBox()
+            if given == nil, type == .preferenceCollector {
+                box.setPreferenceCollector(true)
+            }
             let form = FormExperience(
                 type: type,
                 formId: "form_1",
@@ -452,6 +457,19 @@ struct FormControllerTests {
         box.setPreferenceCollector(false)
         await Self.waitUntil { survey.controller.state == .disposed }
         #expect(survey.controller.state == .disposed)
+        #expect(lead.controller.state != .disposed)
+    }
+
+    // Scenario: A survey created after the declaration was withdrawn is disposed at once
+    @Test func aSurveyCreatedAfterTheDeclarationWasWithdrawnIsDisposedAtOnce() {
+        let box = InteractiveExperienceBox()
+        box.setPreferenceCollector(true)
+        box.setPreferenceCollector(false)
+        let survey = Harness(.preferenceCollector, box: box)
+        #expect(survey.controller.state == .disposed)
+        survey.controller.open()
+        #expect(survey.transport.loads.isEmpty)
+        let lead = Harness(.leadGeneration, box: box)
         #expect(lead.controller.state != .disposed)
     }
 

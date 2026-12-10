@@ -182,10 +182,13 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
 
     /// Registers `controller`, which captured `generation` when it was created. When the opt-in or
     /// the user changed since, it is not registered and is disposed at once, so it never loads.
+    /// A survey is judged against the declaration under the same lock: one withdrawn between the
+    /// factory's check and this registration is disposed, never left live.
     @MainActor
     func register(_ controller: LeadFormController, generation: Int) {
         lock.lock()
-        guard generation == currentGeneration else {
+        let surveyWithdrawn = controller.formType == .preferenceCollector && !preferenceCollectorDeclared
+        guard generation == currentGeneration, !surveyWithdrawn else {
             lock.unlock()
             controller.dispose()
             return
