@@ -53,6 +53,8 @@ public extension LeadFormValueProvider {
 internal final class InteractiveExperienceBox: @unchecked Sendable {
     private struct LiveController {
         weak var controller: LeadFormController?
+        /// Recorded at registration, so a lead opt-out can spare surveys without the main actor.
+        var isSurvey = false
     }
 
     private let lock = NSLock()
@@ -156,7 +158,8 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
             return
         }
         provider = newValue
-        let controllers = advanceGenerationLocked()
+        // The lead opt-out (or a provider switch) ends lead forms only: surveys need no provider.
+        let controllers = advanceGenerationLocked(keepingSurveys: true)
         lock.unlock()
         dispose(controllers)
         // The replaced provider is released only now: its deinit may call back into the SDK.
@@ -194,7 +197,7 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
             return
         }
         live.removeAll { $0.controller == nil }
-        live.append(LiveController(controller: controller))
+        live.append(LiveController(controller: controller, isSurvey: controller.formType == .preferenceCollector))
         let inBackground = appInBackground
         lock.unlock()
         if inBackground {
@@ -212,11 +215,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
 
     /// Starts a new generation and takes the live controllers. The bump is immediate, so a lookup
     /// that completes before the disposal runs is already discarded. Call with the lock held.
-    private func advanceGenerationLocked() -> [LeadFormController] {
+    private func advanceGenerationLocked(keepingSurveys: Bool = false) -> [LeadFormController] {
         currentGeneration += 1
-        let controllers = live.compactMap(\.controller)
-        live.removeAll()
-        return controllers
+        let ending = keepingSurveys ? live.filter { !$0.isSurvey } : live
+        live = keepingSurveys ? live.filter(\.isSurvey) : []
+        return ending.compactMap(\.controller)
     }
 
     /// Disposes every live controller before it returns. Main actor only: the disposal itself is.

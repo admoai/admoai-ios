@@ -29,6 +29,7 @@ let package = Package(
                 "InteractiveExperience.feature",
                 "FormExperience.feature",
                 "FormController.feature",
+                "FormLifecycle.feature",
                 "LeadFormBridge.feature",
                 "LeadFormController.feature",
                 "LeadFormPrefill.feature",
