@@ -85,6 +85,26 @@ public struct FormExperience: Equatable {
     }
 }
 
+// MARK: - From the Lead Generation descriptor
+
+extension FormExperience {
+    /// The general descriptor of a Lead Generation form, so one controller drives every type.
+    init(lead: LeadGenerationExperience) {
+        self.init(
+            type: .leadGeneration,
+            formId: lead.formId,
+            preparedVersionId: lead.preparedVersionId,
+            formInstanceId: lead.formInstanceId,
+            expiresAt: lead.expiresAt,
+            launchUrl: lead.launchUrl,
+            prefillAttributeKeys: lead.prefillAttributeKeys,
+            preparationToken: lead.preparationToken,
+            deadlineMonotonicNs: lead.deadlineMonotonicNs,
+            timingTag: lead.timingTag
+        )
+    }
+}
+
 // MARK: - Tolerant decoding
 
 extension FormExperience {

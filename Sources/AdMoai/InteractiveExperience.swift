@@ -182,10 +182,13 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
 
     /// Registers `controller`, which captured `generation` when it was created. When the opt-in or
     /// the user changed since, it is not registered and is disposed at once, so it never loads.
+    /// A survey is judged against the declaration under the same lock: one withdrawn between the
+    /// factory's check and this registration is disposed, never left live.
     @MainActor
     func register(_ controller: LeadFormController, generation: Int) {
         lock.lock()
-        guard generation == currentGeneration else {
+        let surveyWithdrawn = controller.formType == .preferenceCollector && !preferenceCollectorDeclared
+        guard generation == currentGeneration, !surveyWithdrawn else {
             lock.unlock()
             controller.dispose()
             return
@@ -241,10 +244,18 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     }
 
     /// Declares, or withdraws, that the app shows surveys.
+    ///
+    /// Withdrawing it disposes every live survey; lead forms are untouched.
     func setPreferenceCollector(_ declared: Bool) {
         lock.lock()
-        defer { lock.unlock() }
+        let withdrawn = preferenceCollectorDeclared && !declared
         preferenceCollectorDeclared = declared
+        let controllers = withdrawn ? live.compactMap(\.controller) : []
+        lock.unlock()
+        guard !controllers.isEmpty else { return }
+        Task { @MainActor in
+            controllers.filter { $0.formType == .preferenceCollector }.forEach { $0.dispose() }
+        }
     }
 
     /// The app declared surveys AND the platform has a secure form view.

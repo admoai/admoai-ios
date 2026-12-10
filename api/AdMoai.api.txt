@@ -54,6 +54,7 @@ AdMoai.fireVideoEvent(tracking:key:)  method  func fireVideoEvent(tracking: Trac
 AdMoai.getHttpRequest(_:)  method  func getHttpRequest(_ request: DecisionRequest) throws -> HTTPRequest
 AdMoai.init(config:userConfig:sessionId:)  init  init(config: SDKConfig, userConfig: UserConfig? = nil, sessionId: String? = nil)
 AdMoai.interactiveExperiencesEnabled  property  var interactiveExperiencesEnabled: Bool { get }
+AdMoai.makeFormController(for:presentation:)  method  @MainActor func makeFormController(for creative: Creative, presentation: LeadFormPresentation) -> LeadFormController?
 AdMoai.makeLeadFormController(for:presentation:)  method  @MainActor func makeLeadFormController(for experience: LeadGenerationExperience, presentation: LeadFormPresentation) -> LeadFormController?
 AdMoai.preferenceCollectorEnabled  property  var preferenceCollectorEnabled: Bool { get }
 AdMoai.requestAds(_:)  method  func requestAds(_ request: DecisionRequest) async throws -> APIResponse<DecisionResponse>
@@ -415,6 +416,7 @@ LeadFormController  class  @MainActor final class LeadFormController
 LeadFormController.delegate  property  @MainActor weak var delegate: (any LeadFormControllerDelegate)?
 LeadFormController.dispose()  method  @MainActor func dispose()
 LeadFormController.formInstanceId  property  @MainActor var formInstanceId: String { get }
+LeadFormController.formType  property  @MainActor var formType: FormExperienceType { get }
 LeadFormController.formView  property  @MainActor var formView: UIView { get }
 LeadFormController.formViewController  property  @MainActor var formViewController: UIViewController { get }
 LeadFormController.handleBack()  method  @MainActor func handleBack() -> Bool
@@ -444,6 +446,7 @@ LeadFormState.idle  case  case idle
 LeadFormState.prepared  case  case prepared
 LeadFormState.preparing  case  case preparing
 LeadFormState.readyToShow  case  case readyToShow
+LeadFormState.responseId  property  var responseId: String? { get }
 LeadFormState.submitted(leadId:submittedAt:)  case  case submitted(leadId: String, submittedAt: Date)
 LeadFormState.submitting  case  case submitting
 LeadFormState.visible  case  case visible

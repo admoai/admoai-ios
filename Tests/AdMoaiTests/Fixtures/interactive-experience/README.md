@@ -8,7 +8,7 @@ descriptor fixtures. Identical to adhub main at `b1e28e23d` (the pack merged wit
 
 `decision/request-types-*.json` (the per-type declaration, `supportedTypes`) are copies from the
 engine's G1 branch of admoai/adhub#8195 at `68e326cc6`, re-checked when it merges. `decision/creative-descriptor-preference-collector.json` is a copy from
-the contract pack branch `feat/preference-collector-contract-pack` at `04be350289` (F2).
+admoai/adhub `main` at `4d4bc8796d` (contract pack, #8231) (F2).
 
 `bridge-messages.json`, `error-codes.json` and `bridge/**` (the bridge fixtures, from
 `fixtures/bridge/**`) are vendored the same way, also identical to adhub main at `60e9994b1`
@@ -17,6 +17,8 @@ the identity the SDK minted for one controller; `bridge/invalid/**` are messages
 refused. `bridge/tolerated/**` are prefill entries the form drops while still answering
 `prefill_applied` (adhub #7299 and #7321, which adds a `__proto__` key; outcome in each
 `.outcome.json`); the SDK never sends them either.
+The F2 additions (`bridge-messages.json` and the 11 new `bridge/**` fixtures) are copies from the
+admoai/adhub `main` at `4d4bc8796d` (contract pack, #8231).
 `LeadFormBridgeTests` asserts the SDK's table equals
 `bridge-messages.json` with no exceptions.
 

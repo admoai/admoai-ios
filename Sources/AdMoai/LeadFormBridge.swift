@@ -244,6 +244,14 @@ enum RuntimeMessage: Equatable {
     case submitting
     case submitFailed(code: LeadFormErrorCode, retryable: Bool)
     case submitted(leadId: String, submittedAt: Date)
+    /// `activated` from a survey page (`formType: "preference_collector"`): it asks for no values.
+    case surveyActivated(formVersionId: String, events: [LeadFormEvent: URL])
+    /// `submitted` from a survey page: the response's receipt id, never `lead_`.
+    case surveySubmitted(responseId: String, submittedAt: Date)
+    /// `step_event`: the tracking URL of one survey step, sealed by the engine.
+    case stepEvent(stepId: String, url: URL)
+    /// An `event` named `form_stage_reach`: the survey step that became visible for the first time.
+    case stageReached(stepId: String)
 
     /// The contract's `type`.
     var wireType: String {
@@ -256,10 +264,12 @@ enum RuntimeMessage: Equatable {
         case .fatalError: "fatal_error"
         case .requestClose: "request_close"
         case .requestExternalURL: "request_external_url"
-        case .event: "event"
+        case .event, .stageReached: "event"
+        case .stepEvent: "step_event"
         case .submitting: "submitting"
         case .submitFailed: "submit_failed"
-        case .submitted: "submitted"
+        case .submitted, .surveySubmitted: "submitted"
+        case .surveyActivated: "activated"
         }
     }
 }
@@ -385,6 +395,8 @@ enum LeadFormBridge {
         var fromPrefillKeys = false
         var uniqueBy: String?
         var items: [Field] = []
+        /// The field is present exactly when the named sibling field's value is in the list.
+        var presentWhen: [String: [String]]?
     }
 
     /// One handshake clock (`bridge/handshake-deadlines.json`).
@@ -403,6 +415,8 @@ enum LeadFormBridge {
         let direction: Direction
         let after: [String]
         var fields: [Field] = []
+        /// Exactly one of these fields is present.
+        var exactlyOneOf: [String]?
     }
 
     enum Limits {
@@ -454,9 +468,18 @@ enum LeadFormBridge {
         /// `standard-fields.json` `genderOptions[].value`.
         static let genderOptions = ["female", "male", "other", "prefer_not_to_say"]
         static let prefillKeys = StandardAttributeKey.allCases.map(\.rawValue)
+        /// `activated.events[].name`: the events the SDK fires a URL for.
         static let eventNames = LeadFormEvent.allCases.map(\.rawValue)
+        /// The `event` message's `name`: the activated names and `form_stage_reach`.
+        static let eventMessageNames = eventNames + [stageReachName]
+        static let stageReachName = "form_stage_reach"
+        static let stepIdPattern = "^form_stage_[0-9A-HJKMNP-TV-Z]{26}$"
 
         private static let versionId = "^form_version_[0-9A-HJKMNP-TV-Z]{26}$"
+        /// `activated.formType`: sent only by a survey; a Lead Generation page never sends it.
+        static let formTypes = [FormExperienceType.preferenceCollector.rawValue]
+        /// A survey response's receipt id: `response_` and a ULID, never `lead_` (T6, ruling R20).
+        static let responseIdPattern = "^response_[0-9A-HJKMNP-TV-Z]{26}$"
 
         static let rules: [Rule] = [
             Rule(type: "initialize", direction: .appToRuntime, after: ["bridge_ready"], fields: [
@@ -467,7 +490,8 @@ enum LeadFormBridge {
             Rule(type: "prefill", direction: .appToRuntime, after: ["activated"], fields: [
                 Field(name: "values", kind: .stringMap, maxLength: maxPrefillValueLength, fromPrefillKeys: true),
             ]),
-            Rule(type: "became_visible", direction: .appToRuntime, after: ["prefill_applied"]),
+            // A survey page asks for no values, so it is shown straight after `activated`.
+            Rule(type: "became_visible", direction: .appToRuntime, after: ["prefill_applied", "activated"]),
             Rule(type: "became_hidden", direction: .appToRuntime, after: ["became_visible"]),
             Rule(type: "back", direction: .appToRuntime, after: ["became_visible"]),
             Rule(type: "retry_prepare", direction: .appToRuntime, after: ["prepare_failed"]),
@@ -482,6 +506,7 @@ enum LeadFormBridge {
             Rule(type: "activated", direction: .runtimeToApp, after: ["activate"], fields: [
                 Field(name: "formVersionId", kind: .string, pattern: versionId),
                 Field(name: "requestedAttributeKeys", kind: .stringList, fromPrefillKeys: true),
+                Field(name: "formType", kind: .string, required: false, enumValues: formTypes),
                 Field(name: "events", kind: .objectList, uniqueBy: "name", items: [
                     Field(name: "name", kind: .string, enumValues: eventNames),
                     Field(name: "url", kind: .httpsUrl),
@@ -508,7 +533,11 @@ enum LeadFormBridge {
                 Field(name: "url", kind: .httpsUrl),
             ]),
             Rule(type: "event", direction: .runtimeToApp, after: ["became_visible"], fields: [
-                Field(name: "name", kind: .string, enumValues: eventNames),
+                Field(name: "name", kind: .string, enumValues: eventMessageNames),
+                Field(
+                    name: "stepId", kind: .string, required: false, pattern: stepIdPattern,
+                    presentWhen: ["name": [stageReachName]]
+                ),
             ]),
             Rule(type: "submitting", direction: .runtimeToApp, after: ["became_visible"]),
             Rule(type: "submit_failed", direction: .runtimeToApp, after: ["submitting"], fields: [
@@ -520,8 +549,14 @@ enum LeadFormBridge {
                 Field(name: "retryable", kind: .boolean),
             ]),
             Rule(type: "submitted", direction: .runtimeToApp, after: ["submitting"], fields: [
-                Field(name: "leadId", kind: .string, pattern: "^lead_[0-9A-HJKMNP-TV-Z]{26}$"),
+                // Exactly one of the two: `leadId` from a lead form, `responseId` from a survey.
+                Field(name: "leadId", kind: .string, required: false, pattern: "^lead_[0-9A-HJKMNP-TV-Z]{26}$"),
+                Field(name: "responseId", kind: .string, required: false, pattern: responseIdPattern),
                 Field(name: "submittedAt", kind: .timestamp),
+            ], exactlyOneOf: ["leadId", "responseId"]),
+            Rule(type: "step_event", direction: .runtimeToApp, after: ["activated"], fields: [
+                Field(name: "stepId", kind: .string, pattern: stepIdPattern),
+                Field(name: "url", kind: .httpsUrl),
             ]),
         ]
 
@@ -623,7 +658,17 @@ enum LeadFormBridge {
             return .failure(.outOfOrder(type: rule.type))
         }
         do {
-            return try .success((rule, validate(fields: rule.fields, in: envelope.payload)))
+            let values = try validate(fields: rule.fields, in: envelope.payload)
+            if let names = rule.exactlyOneOf {
+                let present = names.filter { values[$0] != nil }
+                if present.isEmpty {
+                    throw BridgeRejection.Fault.missingField(names[0])
+                }
+                if present.count > 1 {
+                    throw BridgeRejection.Fault.duplicate(present[1])
+                }
+            }
+            return .success((rule, values))
         } catch let fault as BridgeRejection.Fault {
             return .failure(.invalidPayload(type: rule.type, fault: fault))
         } catch {
@@ -643,6 +688,23 @@ enum LeadFormBridge {
                 continue
             }
             result[field.name] = try validate(field, raw)
+        }
+        // A field is present exactly when its sibling's value is in the list.
+        for field in fields {
+            guard let condition = field.presentWhen else { continue }
+            for (sibling, allowed) in condition {
+                var siblingValue = ""
+                if case let .string(text)? = result[sibling] {
+                    siblingValue = text
+                }
+                let wanted = result[sibling] != nil && allowed.contains(siblingValue)
+                if wanted, result[field.name] == nil {
+                    throw BridgeRejection.Fault.missingField(field.name)
+                }
+                if !wanted, result[field.name] != nil {
+                    throw BridgeRejection.Fault.notAllowed(field.name)
+                }
+            }
         }
         return result
     }
@@ -785,6 +847,9 @@ private extension RuntimeMessage {
                     }
                 }
             }
+            if string("formType") == FormExperienceType.preferenceCollector.rawValue {
+                return .surveyActivated(formVersionId: string("formVersionId"), events: events)
+            }
             return .activated(formVersionId: string("formVersionId"), requestedAttributeKeys: keys, events: events)
         case "prefill_applied": return .prefillApplied
         case "prepare_failed": return .prepareFailed(code: code("errorCode"), retryable: flag("retryable"))
@@ -798,10 +863,25 @@ private extension RuntimeMessage {
                 )
             }
             return .requestClose
-        case "event": return .event(name: LeadFormEvent(rawValue: string("name")) ?? .formOpen)
+        case "event":
+            if string("name") == LeadFormBridge.Limits.stageReachName {
+                return .stageReached(stepId: string("stepId"))
+            }
+            return .event(name: LeadFormEvent(rawValue: string("name")) ?? .formOpen)
+        case "step_event":
+            if case let .url(url)? = values["url"] {
+                return .stepEvent(stepId: string("stepId"), url: url)
+            }
+            return .requestClose
         case "submitting": return .submitting
         case "submit_failed": return .submitFailed(code: code("errorCode"), retryable: flag("retryable"))
         default:
+            if values["responseId"] != nil {
+                if case let .date(date)? = values["submittedAt"] {
+                    return .surveySubmitted(responseId: string("responseId"), submittedAt: date)
+                }
+                return .surveySubmitted(responseId: string("responseId"), submittedAt: Date(timeIntervalSince1970: 0))
+            }
             if case let .date(date)? = values["submittedAt"] {
                 return .submitted(leadId: string("leadId"), submittedAt: date)
             }
