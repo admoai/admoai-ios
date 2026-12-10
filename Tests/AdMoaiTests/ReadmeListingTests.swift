@@ -59,16 +59,23 @@ struct ReadmeListingTests {
             $0.trimmingCharacters(in: .whitespaces).lowercased() == "## preference collector surveys"
         }) else { return nil }
         var result: [String] = []
-        var inBlock = false
+        // The open fence (backticks or tildes, both Markdown forms) and whether it is Swift.
+        var fence: String?
+        var isSwift = false
         for line in lines[(start + 1)...] {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if !inBlock, trimmed.hasPrefix("## ") {
+            if fence == nil, trimmed.hasPrefix("## ") {
                 break
             }
-            if trimmed.hasPrefix("```") {
-                inBlock = !inBlock && trimmed == "```swift"
-            } else if inBlock {
-                result.append(line)
+            if let open = fence {
+                if trimmed.hasPrefix(open) {
+                    fence = nil
+                } else if isSwift {
+                    result.append(line)
+                }
+            } else if let marker = ["```", "~~~"].first(where: { trimmed.hasPrefix($0) }) {
+                fence = marker
+                isSwift = trimmed.dropFirst(marker.count).trimmingCharacters(in: .whitespaces).lowercased() == "swift"
             }
         }
         return result
@@ -168,6 +175,26 @@ struct ReadmeListingTests {
             let difference = Self.firstDifference(readme: blocks[index], copy: copy)
             #expect(difference == nil, "\(name): \(difference ?? "")")
         }
+    }
+
+    @Test func aSwiftExampleInEitherFenceFormIsCompared() {
+        let readme = """
+        ## Preference Collector surveys
+        ```swift
+        let a = 1
+        ```
+        ~~~swift
+        let b = 2
+        ~~~
+        ```text
+        not swift
+        ```
+        ## Next section
+        ```swift
+        let c = 3
+        ```
+        """
+        #expect(Self.surveyBlocks(readme) == ["let a = 1", "let b = 2"])
     }
 
     @Test func theCompiledSurveyCopyEqualsTheReadmeSection() throws {

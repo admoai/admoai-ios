@@ -2739,7 +2739,8 @@ never adds the step to it. Never fire a survey's events yourself.
 ### Expiry and recovery
 
 - **The 15-minute deadline** is the same as for Lead Generation, but a survey not opened in time moves to `.expired` by itself, without a tap: implement `leadFormController(_:didChange:)`. Stop showing the creative, never fire its click, and request a new ad; the survey does not prepare again. The deadline is real time: if it passes while the app is in the background, the survey moves to `.expired` as soon as the app comes back. After the tap, only `open()` judges the deadline.
-- **Offline, or the page could not load** before the survey opened: `.failed(errorCode: "temporary_failure", retryable: true)`; `retry()` loads it again for the same survey.
+- **Offline, or the page answered HTTP 408, 429 or 5xx** before the survey opened: `.failed(errorCode: "temporary_failure", retryable: true)`; `retry()` loads it again for the same survey.
+- **The page answered any other HTTP 4xx** (such as 404) before the survey opened: `.failed(errorCode: "form_not_available", retryable: false)`. Dispose the controller and stop showing the creative; retrying cannot help.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `.submitted` when the response was accepted.
 - **The web content stopped** after the survey opened: `.failed(errorCode: "renderer_gone", retryable: false)`. Close it and remove the ad.
 - **Answers are saved step by step** by the survey page, never by your app. A survey the viewer closes halfway does not reopen from the same creative: request a new ad.
