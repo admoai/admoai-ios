@@ -135,8 +135,13 @@ struct FormLifecycleTests {
         init(
             _ type: FormExperienceType,
             withTiming: Bool = false,
-            optIn: InteractiveExperienceBox = InteractiveExperienceBox()
+            optIn given: InteractiveExperienceBox? = nil
         ) {
+            // With no box, a survey gets one where surveys are declared, as `makeFormController` requires.
+            let optIn = given ?? InteractiveExperienceBox()
+            if given == nil, type == .preferenceCollector {
+                optIn.setPreferenceCollector(true)
+            }
             let monotonic = monotonic
             let fired = fired
             let timing = DecisionTiming(latencyMs: 87, requestId: "8f14e45f-ceea-467a-9575-a1d4b0e3c7a1")
