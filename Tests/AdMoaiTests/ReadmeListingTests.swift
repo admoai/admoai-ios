@@ -10,6 +10,11 @@ import Testing
 //   after dropping imports and comments and collapsing whitespace, the copy `DocumentedAPITests`
 //   compiles between its `README-BEGIN` / `README-END` markers. A README without that section has
 //   no listing to keep in step, so the test has nothing to compare.
+// Scenario: The Swift blocks of README "## Preference Collector surveys" (all its subsections, in order)
+//   equal, after the same normalisation, the copy `SurveyReadmeTests` compiles between its
+//   `SURVEY-README-BEGIN` / `SURVEY-README-END` marker pairs (all of them, in order), minus the `#if` / `#endif` lines
+//   that guard
+//   its UIKit-only listing. A README without that section has nothing to compare.
 struct ReadmeListingTests {
     private static let packageRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -44,6 +49,64 @@ struct ReadmeListingTests {
             }
         }
         return blocks
+    }
+
+    /// Every fenced Swift block of the `## Preference Collector surveys` section (all its subsections),
+    /// in order, joined into one listing. Nil when the README has no such section.
+    static func surveyBlocks(_ readme: String) -> [String]? {
+        let lines = readme.components(separatedBy: "\n")
+        guard let start = lines.firstIndex(where: {
+            $0.trimmingCharacters(in: .whitespaces).lowercased() == "## preference collector surveys"
+        }) else { return nil }
+        var result: [String] = []
+        // The open fence (backticks or tildes, both Markdown forms) and whether it is Swift.
+        var fence: String?
+        var isSwift = false
+        for line in lines[(start + 1)...] {
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if fence == nil, trimmed.hasPrefix("## ") {
+                break
+            }
+            if let open = fence {
+                if trimmed.hasPrefix(open) {
+                    fence = nil
+                } else if isSwift {
+                    result.append(line)
+                }
+            } else if let marker = ["```", "~~~"].first(where: { trimmed.hasPrefix($0) }) {
+                fence = marker
+                isSwift = trimmed.dropFirst(marker.count).trimmingCharacters(in: .whitespaces).lowercased() == "swift"
+            }
+        }
+        return result
+    }
+
+    /// The lines of every `// SURVEY-README-BEGIN` ... `// SURVEY-README-END` pair, in order, minus the
+    /// `#if` / `#endif` lines that guard UIKit-only code. Nil when no pair exists or the markers do not pair up.
+    static func surveyMarkedLines(_ source: String) -> [String]? {
+        var result: [String] = []
+        var inside = false
+        var pairs = 0
+        for line in source.components(separatedBy: "\n") {
+            if line.contains("// SURVEY-README-BEGIN") {
+                if inside {
+                    return nil
+                }
+                inside = true
+            } else if line.contains("// SURVEY-README-END") {
+                if !inside {
+                    return nil
+                }
+                inside = false
+                pairs += 1
+            } else if inside {
+                let trimmed = line.trimmingCharacters(in: .whitespaces)
+                if !trimmed.hasPrefix("#if "), trimmed != "#endif" {
+                    result.append(line)
+                }
+            }
+        }
+        return inside || pairs == 0 ? nil : result
     }
 
     /// The lines between `// README-BEGIN: name` and `// README-END: name`. Nil when a marker is missing.
@@ -112,5 +175,40 @@ struct ReadmeListingTests {
             let difference = Self.firstDifference(readme: blocks[index], copy: copy)
             #expect(difference == nil, "\(name): \(difference ?? "")")
         }
+    }
+
+    @Test func aSwiftExampleInEitherFenceFormIsCompared() {
+        let readme = """
+        ## Preference Collector surveys
+        ```swift
+        let a = 1
+        ```
+        ~~~swift
+        let b = 2
+        ~~~
+        ```text
+        not swift
+        ```
+        ## Next section
+        ```swift
+        let c = 3
+        ```
+        """
+        #expect(Self.surveyBlocks(readme) == ["let a = 1", "let b = 2"])
+    }
+
+    @Test func theCompiledSurveyCopyEqualsTheReadmeSection() throws {
+        let readme = try Self.read("README.md")
+        guard let blocks = Self.surveyBlocks(readme) else {
+            return // no "## Preference Collector surveys" section in this README: nothing to keep in step
+        }
+        try #require(!blocks.isEmpty, "README Preference Collector surveys must hold Swift examples")
+        let source = try Self.read("Tests/AdMoaiTests/SurveyReadmeTests.swift")
+        let copy = try #require(
+            Self.surveyMarkedLines(source),
+            "SurveyReadmeTests.swift lacks balanced SURVEY-README-BEGIN / SURVEY-README-END markers"
+        )
+        let difference = Self.firstDifference(readme: blocks, copy: copy)
+        #expect(difference == nil, "surveys: \(difference ?? "")")
     }
 }
