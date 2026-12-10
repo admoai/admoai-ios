@@ -24,7 +24,7 @@ import ManifestExpectations
 // MARK: Manifest model
 
 /// The one manifest `schemaVersion` this runner executes.
-let supportedSchemaVersion = 9
+let supportedSchemaVersion = 10
 
 struct Manifest: Decodable {
     let schemaVersion: Int
