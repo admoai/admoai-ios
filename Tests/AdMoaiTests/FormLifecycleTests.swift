@@ -390,6 +390,18 @@ struct FormLifecycleTests {
         #expect(!h.sentTypes.contains("activate"))
     }
 
+    // Scenario: A survey tapped while preparing that becomes ready after its deadline expires
+    @Test func aSurveyTappedWhilePreparingThatBecomesReadyAfterItsDeadlineExpires() {
+        let h = Harness(.preferenceCollector)
+        h.controller.open()
+        #expect(h.controller.state == .preparing)
+        h.monotonic.advance(ms: Self.deadlineMs)
+        h.runtime("bridge_ready", ["runtimeVersion": .string("1.0.0"), "bridgeVersion": .string("1")])
+        h.runtime("prepared", ["preparedVersionId": .string("form_version_01KG000000000000000000V002")])
+        #expect(h.controller.state == .expired)
+        #expect(!h.sentTypes.contains("activate"))
+    }
+
     // Scenario: A tapped survey is judged by open, not by its own expiry
     @Test func aTappedSurveyIsJudgedByOpenNotByItsOwnExpiry() {
         let h = Harness(.preferenceCollector)

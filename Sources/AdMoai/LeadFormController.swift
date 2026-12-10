@@ -828,6 +828,11 @@ public final class LeadFormController {
             set(.prepared)
             // The delegate may itself have opened the form from the callback.
             if openRequested, state == .prepared {
+                // A survey tapped while preparing (or reloaded) is judged again: past its deadline it
+                // expires instead of activating.
+                if experience.type == .preferenceCollector, expireIfPastDeadline() {
+                    return
+                }
                 sendActivate()
             }
         case let .activated(_, keys, events):

@@ -67,6 +67,11 @@ Feature: A survey reports each step once, expires before a dead tap, and recover
     When the app calls open for the viewer's tap
     Then the survey moves to expired and the page is never asked to activate
 
+  Scenario: A survey tapped while preparing that becomes ready after its deadline expires
+    Given the viewer tapped a survey that was still preparing
+    When the page becomes ready after the descriptor's deadline
+    Then the survey moves to expired and the page is never asked to activate
+
   Scenario: A tapped survey is judged by open, not by its own expiry
     Given a prepared survey the viewer tapped, so the app called open
     When the descriptor's deadline passes before the page answers activated
