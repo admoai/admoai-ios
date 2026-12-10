@@ -374,6 +374,11 @@ public final class LeadFormController {
             expireIfPastDeadline()
         case .prepared:
             openRequested = true
+            // A survey tapped at its deadline expires instead of activating, so the app, which
+            // calls open() before firing the click, fires none. Lead forms keep their behaviour.
+            if experience.type == .preferenceCollector, expireIfPastDeadline() {
+                return
+            }
             sendActivate()
         case .failed(_, retryable: true):
             // The viewer tapped a form that failed in the background (or whose retry was waiting for
@@ -542,10 +547,14 @@ public final class LeadFormController {
         guard experience.type == .preferenceCollector else { return }
         let remainingMs: Int
         if let deadline = experience.deadlineMonotonicNs {
-            let leftNs = deadline > monotonicNowNs() ? deadline - monotonicNowNs() : 0
-            remainingMs = Int(min(leftNs / 1_000_000, UInt64(Int.max)))
+            // One clock read for the comparison and the subtraction, so an overdue deadline is
+            // zero and never underflows; rounded up, so the timer never fires before the deadline.
+            let nowNs = monotonicNowNs()
+            let leftNs = deadline > nowNs ? deadline - nowNs : 0
+            remainingMs = Int(min(leftNs / 1_000_000 + (leftNs % 1_000_000 == 0 ? 0 : 1), UInt64(Int.max / 2)))
         } else {
-            remainingMs = max(Int(min(experience.expiresAt.timeIntervalSince(now()) * 1000, Double(Int.max / 2))), 0)
+            let leftMs = (experience.expiresAt.timeIntervalSince(now()) * 1000).rounded(.up)
+            remainingMs = max(Int(min(leftMs, Double(Int.max / 2))), 0)
         }
         expiryClock = startPausable(timeoutMs: remainingMs) { [weak self] in
             self?.surveyDeadlinePassed()
@@ -555,7 +564,10 @@ public final class LeadFormController {
     private func surveyDeadlinePassed() {
         expiryClock = nil
         guard !isDisposed, !activated, !isFinished else { return }
-        expireIfPastDeadline()
+        // A timer that woke early (scheduler granularity) waits for the rest; it never gives up.
+        if !expireIfPastDeadline() {
+            startExpiryIfSurvey()
+        }
     }
 
     private func pauseExpiry() {

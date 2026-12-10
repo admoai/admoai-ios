@@ -367,6 +367,29 @@ struct FormLifecycleTests {
         #expect(h.controller.state == .visible)
     }
 
+    // Scenario: A survey whose timer wakes before the deadline still expires at the deadline
+    @Test func aSurveyWhoseTimerWakesBeforeTheDeadlineStillExpiresAtTheDeadline() {
+        let h = Harness(.preferenceCollector)
+        h.prepare()
+        // The timer fires on schedule while the deadline clock is still 1 ms short.
+        h.monotonic.advance(ms: Self.deadlineMs - 1)
+        h.scheduler.advance(ms: Self.deadlineMs)
+        #expect(h.controller.state == .prepared)
+        h.monotonic.advance(ms: 1)
+        h.scheduler.advance(ms: 1)
+        #expect(h.controller.state == .expired)
+    }
+
+    // Scenario: A survey tapped at its deadline expires instead of opening
+    @Test func aSurveyTappedAtItsDeadlineExpiresInsteadOfOpening() {
+        let h = Harness(.preferenceCollector)
+        h.prepare()
+        h.monotonic.advance(ms: Self.deadlineMs)
+        h.controller.open()
+        #expect(h.controller.state == .expired)
+        #expect(!h.sentTypes.contains("activate"))
+    }
+
     // Scenario: A tapped survey is judged by open, not by its own expiry
     @Test func aTappedSurveyIsJudgedByOpenNotByItsOwnExpiry() {
         let h = Harness(.preferenceCollector)
