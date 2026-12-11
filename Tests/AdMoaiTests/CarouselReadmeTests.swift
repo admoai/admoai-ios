@@ -181,6 +181,7 @@ func isCarousel(_ creative: Creative) -> Bool {
         private var timer: Timer?
         private var current = 0
         private var shown = false
+        private var visible = false
         /// Who started the scroll that is running now. A pager cannot tell you, so you remember it.
         private var movedBy: SlideChange = .user
 
@@ -207,23 +208,27 @@ func isCarousel(_ creative: Creative) -> Bool {
             pager.frame = bounds
         }
 
-        // First show: a view, not a move. Auto-play starts once the Carousel is visible.
+        // Every time your visibility rule passes. The first time is the first show: a view, not
+        // a move. Auto-play starts, or resumes, whenever the Carousel is visible.
         func carouselBecameVisible() {
-            guard !shown else { return }
-            shown = true
-            sdk.fireImpression(tracking: creative.tracking)
-            sdk.trackSlideView(creative.slides[current])
+            visible = true
+            if !shown {
+                shown = true
+                sdk.fireImpression(tracking: creative.tracking)
+                sdk.trackSlideView(creative.slides[current])
+            }
             startTimer()
         }
 
         // Off screen: stop the timer, so nothing moves (and nothing is reported) unseen.
         func carouselBecameHidden() {
+            visible = false
             stopTimer()
         }
 
         override func willMove(toWindow newWindow: UIWindow?) {
             super.willMove(toWindow: newWindow)
-            if newWindow == nil { stopTimer() }
+            if newWindow == nil { carouselBecameHidden() }
         }
 
         // The timer advances: mark the move automatic BEFORE starting the scroll.
@@ -269,6 +274,7 @@ func isCarousel(_ creative: Creative) -> Bool {
 
         private func startTimer() {
             stopTimer()
+            guard visible else { return }        // a drag that ends off screen does not restart it
             timer = Timer.scheduledTimer(withTimeInterval: interval, repeats: true) { [weak self] _ in
                 self?.advance()
             }

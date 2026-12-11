@@ -374,6 +374,23 @@ struct LiveCreativeExpectationsTests {
         ["slideChange": ["slide": slide, "change": kind] as JSON]
     }
 
+    /// The runner reads the manifest with `JSONSerialization`, where a JSON `1` is an `NSNumber`
+    /// that `is Bool` also matches: slide 1 must parse, a JSON `true` must not.
+    @Test func aSlideChangeReadFromJSONTextKeepsSlideOneAndRefusesABoolean() throws {
+        func step(_ text: String) throws -> Any? {
+            let object = try JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any]
+            return object?["slideChange"]
+        }
+        #expect(try LiveCreativeExpectations.parseSlideChange(step(#"{"slideChange": {"slide": 1, "change": "user"}}"#))
+            == .change(slide: 1, change: .user))
+        guard case .malformed = try LiveCreativeExpectations.parseSlideChange(
+            step(#"{"slideChange": {"slide": true, "change": "user"}}"#)
+        ) else {
+            Issue.record("a JSON boolean slide is refused")
+            return
+        }
+    }
+
     @Test func slideChangeStepsParseOrReportTheirShapeFailure() {
         #expect(LiveCreativeExpectations.slideStepKeys.contains("slideChange"))
         #expect(LiveCreativeExpectations.parseSlideChange(["slide": 2, "change": "user"] as JSON)

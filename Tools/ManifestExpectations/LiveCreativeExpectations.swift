@@ -296,7 +296,10 @@ public enum LiveCreativeExpectations {
         if let key = object.keys.sorted().first(where: { !slideChangeKeys.contains($0) }) {
             return .malformed("slideChange names unknown key \(key) (known: \(slideChangeKeys.sorted()))")
         }
-        guard let slide = object["slide"] as? Int, !(object["slide"] is Bool), slide >= 1 else {
+        // `is Bool` holds for a JSON 1 read by `JSONSerialization`: the type code tells them apart.
+        guard let slide = object["slide"] as? Int, !LatencyPairExpectations.isBoolean(object["slide"]),
+              slide >= 1
+        else {
             return .malformed("slideChange.slide is a 1-based integer (got \(describe(object["slide"])))")
         }
         switch object["change"] as? String {
