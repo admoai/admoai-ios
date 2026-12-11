@@ -353,4 +353,79 @@ struct LiveCreativeExpectationsTests {
         #expect(ieFailures(true, c, launch: goodLaunch).count == 1)
         #expect(ieFailures("lead_generation", c, launch: goodLaunch).count == 1)
     }
+
+    // MARK: schemaVersion 11: interactiveExperience without prefillAttributeKeys
+
+    @Test func interactiveExperienceTypeAloneAssertsNoPrefillKeys() throws {
+        let typeOnly: JSON = ["type": "lead_generation"]
+        #expect(try ieFailures(typeOnly, leadGenerationCreative(prefill: []), launch: goodLaunch).isEmpty)
+        #expect(
+            try ieFailures(typeOnly, leadGenerationCreative(prefill: ["email"]), launch: goodLaunch).count == 1,
+            "a descriptor that carries prefill keys fails a type-only claim"
+        )
+        #expect(try ieFailures(typeOnly, leadGenerationCreative(descriptor: false)).count == 1)
+        #expect(try ieFailures(["type": "lead_generation", "prefillAttributeKeys": "email"], leadGenerationCreative())
+            .count == 1, "present but not a list is still refused")
+    }
+
+    // MARK: schemaVersion 12: the slideChange step
+
+    private func change(_ slide: Any, _ kind: Any) -> JSON {
+        ["slideChange": ["slide": slide, "change": kind] as JSON]
+    }
+
+    @Test func slideChangeStepsParseOrReportTheirShapeFailure() {
+        #expect(LiveCreativeExpectations.slideStepKeys.contains("slideChange"))
+        #expect(LiveCreativeExpectations.parseSlideChange(["slide": 2, "change": "user"] as JSON)
+            == .change(slide: 2, change: .user))
+        #expect(LiveCreativeExpectations.parseSlideChange(["slide": 1, "change": "automatic"] as JSON)
+            == .change(slide: 1, change: .automatic))
+        let malformed: [Any] = [
+            ["slide": 2, "change": "swipe"] as JSON, ["slide": 2] as JSON, ["change": "user"] as JSON,
+            ["slide": "2", "change": "user"] as JSON, ["slide": 0, "change": "user"] as JSON,
+            ["slide": 2, "change": "user", "extra": 1] as JSON, "user", NSNull(),
+        ]
+        for value in malformed {
+            guard case .malformed = LiveCreativeExpectations.parseSlideChange(value) else {
+                Issue.record("\(value) should be malformed")
+                continue
+            }
+        }
+        let block: JSON = ["steps": [change(2, "user"), change(2, "teleport")], "expect": ["beacons": [JSON]()]]
+        #expect(LiveCreativeExpectations.slideTrackingShapeFailures(block, creativeExpect: ["slides": [JSON]()])
+            .count == 1)
+        let ok: JSON = ["steps": [change(2, "user")], "expect": ["beacons": [JSON]()]]
+        #expect(LiveCreativeExpectations.slideTrackingShapeFailures(ok, creativeExpect: ["slides": [JSON]()]).isEmpty)
+    }
+
+    @Test func aSlideChangeOwnsItsViewThenItsSwipeOfTheMatchingKind() throws {
+        let wire: (Int) -> JSON = { n in
+            [
+                "slideId": "s\(n)", "position": n, "contents": [JSON](),
+                "tracking": ["views": [
+                    ["key": "slide_view", "url": "https://e.test/v/s\(n)"],
+                    ["key": "slide_swipe", "url": "https://e.test/sw/s\(n)"],
+                    ["key": "slide_auto_swipe", "url": "https://e.test/au/s\(n)"],
+                ]],
+            ]
+        }
+        let c = try carousel(slides: [wire(1), wire(2)])
+        let view = "https://e.test/v/s2"
+        let swipe = "https://e.test/sw/s2"
+        let auto = "https://e.test/au/s2"
+        func failures(_ kind: String, _ observed: [String], _ keys: [String]) -> [String] {
+            LiveCreativeExpectations.beaconFailures(
+                expected: keys.map { ["slide": 2, "view": $0] as JSON }, steps: [change(2, kind)],
+                dispatchedSteps: [observed], creative: c
+            )
+        }
+        #expect(failures("user", [view, swipe], ["slide_view", "slide_swipe"]).isEmpty)
+        #expect(failures("user", [swipe, view], ["slide_view", "slide_swipe"]).isEmpty, "transport order: a set")
+        #expect(failures("automatic", [view, auto], ["slide_view", "slide_auto_swipe"]).isEmpty)
+        #expect(failures("user", [swipe], ["slide_swipe"]).isEmpty, "an already viewed slide: the swipe alone")
+        #expect(!failures("automatic", [view, swipe], ["slide_view", "slide_auto_swipe"]).isEmpty, "wrong kind sent")
+        #expect(!failures("user", [view, auto], ["slide_view", "slide_auto_swipe"]).isEmpty, "wrong kind expected")
+        #expect(!failures("user", [view, swipe, swipe], ["slide_view", "slide_swipe"]).isEmpty, "a duplicate swipe")
+        #expect(!failures("user", [view], ["slide_view", "slide_swipe"]).isEmpty, "a missing swipe")
+    }
 }

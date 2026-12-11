@@ -23,8 +23,9 @@ import ManifestExpectations
 
 // MARK: Manifest model
 
-/// The one manifest `schemaVersion` this runner executes.
-let supportedSchemaVersion = 10
+/// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
+/// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`.
+let supportedSchemaVersions: Set<Int> = [10, 11, 12]
 
 struct Manifest: Decodable {
     let schemaVersion: Int
@@ -185,10 +186,10 @@ func manifestGroup() async {
     // The live runner executes `scenarios` only. Version 2 added `fixtureScenarios` (offline,
     // golden decision-wire files): they run as unit tests, and a runner that read a newer
     // manifest as if it were version 1 would silently skip half of it.
-    guard manifest.schemaVersion == supportedSchemaVersion else {
+    guard supportedSchemaVersions.contains(manifest.schemaVersion) else {
         fatalError(
-            "scenarios.json is schemaVersion \(manifest.schemaVersion); this runner knows schemaVersion "
-                + "\(supportedSchemaVersion); fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
+            "scenarios.json is schemaVersion \(manifest.schemaVersion); this runner knows schemaVersions "
+                + "\(supportedSchemaVersions.sorted()) and refuses any other; fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
         )
     }
 
@@ -955,7 +956,8 @@ private func checkEngineAcceptsEveryBeacon(sentCount: Int) async throws {
 //
 // What an app does with the slides of a served Carousel, through the SDK's public helpers on the
 // live-decoded creative: `slideView: n` -> `trackSlideView(slides[n-1])`, `slideClick: n` ->
-// `trackSlideClick(slides[n-1], in:)`, `fireClick: null` -> `fireClick(tracking:)` (n is the
+// `trackSlideClick(slides[n-1], in:)`, `slideChange: {slide: n, change: user|automatic}` ->
+// `trackSlideChange(to: slides[n-1], by:)` (schemaVersion 12), `fireClick: null` -> `fireClick(tracking:)` (n is the
 // 1-based position). Each step runs, then the runner waits until the count of tracking GETs stops
 // moving (no completion exists to await: tracking is fire-and-forget), so beacons of different
 // steps keep their order. Every tracking URL is mapped back to {slide, view|click key} by matching
@@ -992,6 +994,8 @@ private func runSlideTracking(
             try driver.sdk.trackSlideView(slide(n))
         } else if let n = step["slideClick"] as? Int {
             try driver.sdk.trackSlideClick(slide(n), in: creative)
+        } else if case let .change(n, change) = LiveCreativeExpectations.parseSlideChange(step["slideChange"]) {
+            try driver.sdk.trackSlideChange(to: slide(n), by: change)
         } else if step.keys.contains("fireClick") {
             if let key = step["fireClick"] as? String {
                 driver.sdk.fireClick(tracking: creative.tracking, key: key)
@@ -999,7 +1003,7 @@ private func runSlideTracking(
                 driver.sdk.fireClick(tracking: creative.tracking)
             }
         } else {
-            throw ClaimFailed(claim: "slideTracking step \(step) is slideView, slideClick or fireClick")
+            throw ClaimFailed(claim: "slideTracking step \(step) is slideView, slideClick, slideChange or fireClick")
         }
         var last = -1
         while tracking().count != last {
