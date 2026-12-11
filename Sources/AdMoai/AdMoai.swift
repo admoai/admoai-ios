@@ -548,12 +548,12 @@ public struct AdMoai {
     /// Call it once each time a different slide settles on screen after the first one, from the
     /// pager's "page changed" callback (not on every scroll frame):
     ///
-    /// - ``SlideChange/user``: the rider moved it — a drag, a swipe, an arrow or a dot.
+    /// - ``SlideChange/user``: the user moved it — a drag, a swipe, an arrow or a dot.
     /// - ``SlideChange/automatic``: your app moved it on its own — an auto-play timer, never a
-    ///   move the rider asked for with an arrow or a dot.
+    ///   move the user asked for with an arrow or a dot.
     ///
     /// It sends the slide's pending `slide_view` first (exactly what ``trackSlideView(_:)``
-    /// sends, so never call both for the same move), then the slide's `slide_swipe` for a rider's
+    /// sends, so never call both for the same move), then the slide's `slide_swipe` for a user's
     /// move or `slide_auto_swipe` for an automatic one. Each is sent **once per slide per decision
     /// response**: moving back to a slide, or looping through the Carousel again, sends nothing
     /// more. A new response carries new signed URLs and counts again.

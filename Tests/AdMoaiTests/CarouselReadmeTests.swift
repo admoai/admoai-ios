@@ -43,7 +43,7 @@ func isCarousel(_ creative: Creative) -> Bool {
     // CAROUSEL-README-BEGIN
     // swiftformat:disable all
 
-    /// A Carousel only the rider moves: drag, arrows, dots. No timer.
+    /// A Carousel only the user moves: drag, arrows, dots. No timer.
     final class ManualCarouselView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         private let sdk: AdMoai
         private let creative: Creative
@@ -88,7 +88,7 @@ func isCarousel(_ creative: Creative) -> Bool {
             sdk.trackSlideView(creative.slides[current])
         }
 
-        // The rider dragged and the pager came to rest on a page.
+        // The user dragged and the pager came to rest on a page.
         func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) {
             settle(by: .user)
         }
@@ -97,7 +97,7 @@ func isCarousel(_ creative: Creative) -> Bool {
             if !decelerate { settle(by: .user) }  // released without a fling: no deceleration follows
         }
 
-        // Arrows and dots: the rider asked for a page. The scroll ends in
+        // Arrows and dots: the user asked for a page. The scroll ends in
         // scrollViewDidEndScrollingAnimation, which reports it.
         @objc func nextTapped() { scroll(to: current + 1) }
         @objc func previousTapped() { scroll(to: current - 1) }
@@ -172,7 +172,7 @@ func isCarousel(_ creative: Creative) -> Bool {
     // CAROUSEL-README-BEGIN
     // swiftformat:disable all
 
-    /// A Carousel that plays by itself every few seconds, and that the rider can still move.
+    /// A Carousel that plays by itself every few seconds, and that the user can still move.
     final class AutoPlayCarouselView: UIView, UICollectionViewDataSource, UICollectionViewDelegateFlowLayout {
         private let sdk: AdMoai
         private let creative: Creative
@@ -244,7 +244,7 @@ func isCarousel(_ creative: Creative) -> Bool {
             settle(by: movedBy)
         }
 
-        // The rider grabs the Carousel during auto-play: that move is the rider's.
+        // The user grabs the Carousel during auto-play: that move is the user's.
         // Pause while the finger is down, and restart the countdown when the page settles.
         func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
             movedBy = .user
@@ -264,7 +264,7 @@ func isCarousel(_ creative: Creative) -> Bool {
         }
 
         private func settle(by change: SlideChange) {
-            movedBy = .user                      // anything not started by the timer is the rider's
+            movedBy = .user                      // anything not started by the timer is the user's
             let width = max(pager.bounds.width, 1)
             let index = Int((pager.contentOffset.x / width).rounded())
             guard index != current, creative.slides.indices.contains(index) else { return }
@@ -288,7 +288,7 @@ func isCarousel(_ creative: Creative) -> Bool {
         func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
             let slide = creative.slides[indexPath.item]
             guard let link = text("destination_url", of: slide), let url = URL(string: link) else { return }
-            stopTimer()                          // the rider is leaving for the destination
+            stopTimer()                          // the user is leaving for the destination
             UIApplication.shared.open(url) { [sdk, creative] opened in
                 if opened { sdk.trackSlideClick(slide, in: creative) }
             }
@@ -328,7 +328,7 @@ func isCarousel(_ creative: Creative) -> Bool {
         @State private var selection = 0
         @State private var shown = false
         /// Who caused the next change of `selection`. Anything else (a drag, a dot,
-        /// an arrow) is the rider's.
+        /// an arrow) is the user's.
         @State private var nextChangeBy: SlideChange = .user
         @Environment(\.openURL) private var openURL
 
@@ -341,7 +341,7 @@ func isCarousel(_ creative: Creative) -> Bool {
                             .onTapGesture { open(slide) }
                     }
                 }
-                .tabViewStyle(.page(indexDisplayMode: .always))   // the dots move it too: the rider's
+                .tabViewStyle(.page(indexDisplayMode: .always))   // the dots move it too: the user's
                 .onChange(of: selection) { _, index in
                     sdk.trackSlideChange(to: creative.slides[index], by: nextChangeBy)
                     nextChangeBy = .user
@@ -358,7 +358,7 @@ func isCarousel(_ creative: Creative) -> Bool {
                 sdk.fireImpression(tracking: creative.tracking)
                 sdk.trackSlideView(creative.slides[selection])
             }
-            // Auto-play. The countdown restarts after every change, the rider's included,
+            // Auto-play. The countdown restarts after every change, the user's included,
             // and stops when the view goes away.
             .task(id: selection) {
                 guard let autoPlay, creative.slides.count > 1 else { return }
