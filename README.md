@@ -1449,7 +1449,7 @@ for each call.
 | Impression | the Carousel was on screen | `fireImpression(tracking:)` | once, when the Carousel is visible | as the line item says |
 | `slide_view` | the slide was seen | `trackSlideView(_:)`, and first by `trackSlideChange` and `trackSlideClick` | the first time the slide is on screen, once per response | never |
 | `slide_swipe` | the **rider** moved the Carousel to this slide (drag, arrow, dot) | `trackSlideChange(to:by: .user)` | once per slide per response | never |
-| `slide_auto_swipe` | **your app** moved the Carousel to this slide (auto-play timer) | `trackSlideChange(to:by: .automatic)` | once per slide per response | never |
+| `slide_auto_swipe` | **your app** moved the Carousel to this slide on its own (auto-play timer) | `trackSlideChange(to:by: .automatic)` | once per slide per response | never |
 | `default` click | the rider tapped the slide and its destination opened | `trackSlideClick(_:in:)` | on every tap that opens | as the line item says |
 
 Swipes are reported in Ad Manager per slide, manual and automatic apart, together with how deep

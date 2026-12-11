@@ -9,7 +9,8 @@ public enum SlideChange: Sendable, Equatable {
     /// The rider moved the Carousel: a drag or swipe, a tap on an arrow, a tap on a dot. Sent as
     /// `slide_swipe`.
     case user
-    /// Your app moved the Carousel without the rider asking: an auto-play timer or any other
-    /// programmatic advance. Sent as `slide_auto_swipe`.
+    /// Your app moved the Carousel on its own, without the rider asking: an auto-play timer. A
+    /// rider's arrow or dot tap is ``user``, even though your code scrolls the pager. Sent as
+    /// `slide_auto_swipe`.
     case automatic
 }
