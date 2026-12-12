@@ -5,6 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.0](https://github.com/admoai/admoai-ios/compare/v1.12.0...v1.13.0) (2026-12-12)
+
+
+### Added
+
+* a general form entry point opens surveys through the existing controller ([#134](https://github.com/admoai/admoai-ios/issues/134)) ([b3fabc4](https://github.com/admoai/admoai-ios/commit/b3fabc418c9cc1f84e14502762817007bcdeb10f))
+* an app declares surveys and reads the survey descriptor ([#132](https://github.com/admoai/admoai-ios/issues/132)) ([f64d8b2](https://github.com/admoai/admoai-ios/commit/f64d8b2bcd0763d636b95604b615c035a6959360))
+* survey step events fire once per step, and an untapped survey expires by itself ([#136](https://github.com/admoai/admoai-ios/issues/136)) ([c0d1c48](https://github.com/admoai/admoai-ios/commit/c0d1c48db6982a4e3a66f5bb03d2f85e49bb72e4))
+* trackSlideChange reports a Carousel move as the user's or automatic ([1ac5b0d](https://github.com/admoai/admoai-ios/commit/1ac5b0dfb44b15fa1d8f876a4e917e9dea17a469))
+
+
+### Documentation
+
+* **readme:** surveys how-to with compiled examples, and the 1.12.0 listing compiles unchanged ([#138](https://github.com/admoai/admoai-ios/issues/138)) ([2788ea6](https://github.com/admoai/admoai-ios/commit/2788ea6d6f0637c7d5bc33fa64beb719aeff5f22))
+
 ## [1.12.0](https://github.com/admoai/admoai-ios/compare/v1.11.0...v1.12.0) (2026-12-07)
 
 
