@@ -15,6 +15,10 @@ import Testing
 //   `SURVEY-README-BEGIN` / `SURVEY-README-END` marker pairs (all of them, in order), minus the `#if` / `#endif` lines
 //   that guard
 //   its UIKit-only listing. A README without that section has nothing to compare.
+// Scenario: The Swift blocks of README "## Carousel" (all its subsections, in order) equal, after the
+//   same normalisation, the copy `CarouselReadmeTests` compiles between its `CAROUSEL-README-BEGIN` /
+//   `CAROUSEL-README-END` marker pairs, minus the `#if` / `#endif` lines that keep its UIKit and
+//   SwiftUI listings to the platforms that have them.
 struct ReadmeListingTests {
     private static let packageRoot = URL(fileURLWithPath: #filePath)
         .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
@@ -54,9 +58,15 @@ struct ReadmeListingTests {
     /// Every fenced Swift block of the `## Preference Collector surveys` section (all its subsections),
     /// in order, joined into one listing. Nil when the README has no such section.
     static func surveyBlocks(_ readme: String) -> [String]? {
+        sectionBlocks(readme, heading: "## preference collector surveys")
+    }
+
+    /// Every fenced Swift block of the `## <heading>` section (all its subsections), in order, joined
+    /// into one listing. Nil when the README has no such section. `heading` is lowercased, with its `## `.
+    static func sectionBlocks(_ readme: String, heading: String) -> [String]? {
         let lines = readme.components(separatedBy: "\n")
         guard let start = lines.firstIndex(where: {
-            $0.trimmingCharacters(in: .whitespaces).lowercased() == "## preference collector surveys"
+            $0.trimmingCharacters(in: .whitespaces).lowercased() == heading
         }) else { return nil }
         var result: [String] = []
         // The open fence (backticks or tildes, both Markdown forms) and whether it is Swift.
@@ -84,16 +94,22 @@ struct ReadmeListingTests {
     /// The lines of every `// SURVEY-README-BEGIN` ... `// SURVEY-README-END` pair, in order, minus the
     /// `#if` / `#endif` lines that guard UIKit-only code. Nil when no pair exists or the markers do not pair up.
     static func surveyMarkedLines(_ source: String) -> [String]? {
+        markedPairLines(source, marker: "SURVEY-README")
+    }
+
+    /// The lines of every `// <marker>-BEGIN` ... `// <marker>-END` pair, in order, minus the `#if` /
+    /// `#endif` lines that guard platform-only code. Nil when no pair exists or the markers do not pair up.
+    static func markedPairLines(_ source: String, marker: String) -> [String]? {
         var result: [String] = []
         var inside = false
         var pairs = 0
         for line in source.components(separatedBy: "\n") {
-            if line.contains("// SURVEY-README-BEGIN") {
+            if line.contains("// \(marker)-BEGIN") {
                 if inside {
                     return nil
                 }
                 inside = true
-            } else if line.contains("// SURVEY-README-END") {
+            } else if line.contains("// \(marker)-END") {
                 if !inside {
                     return nil
                 }
@@ -210,5 +226,20 @@ struct ReadmeListingTests {
         )
         let difference = Self.firstDifference(readme: blocks, copy: copy)
         #expect(difference == nil, "surveys: \(difference ?? "")")
+    }
+
+    @Test func theCompiledCarouselCopyEqualsTheReadmeSection() throws {
+        let readme = try Self.read("README.md")
+        guard let blocks = Self.sectionBlocks(readme, heading: "## carousel") else {
+            return // no "## Carousel" section in this README: nothing to keep in step
+        }
+        try #require(!blocks.isEmpty, "README Carousel must hold Swift examples")
+        let source = try Self.read("Tests/AdMoaiTests/CarouselReadmeTests.swift")
+        let copy = try #require(
+            Self.markedPairLines(source, marker: "CAROUSEL-README"),
+            "CarouselReadmeTests.swift lacks balanced CAROUSEL-README-BEGIN / CAROUSEL-README-END markers"
+        )
+        let difference = Self.firstDifference(readme: blocks, copy: copy)
+        #expect(difference == nil, "carousel: \(difference ?? "")")
     }
 }

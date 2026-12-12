@@ -14,6 +14,8 @@ import Foundation
 // dispatched back to {slide, view|click key} and `acceptanceFailures` is the "engine accepts
 // every beacon" check shared with `pinTracking`. A key this file does not know is a failure,
 // never ignored: a runner that skipped a key would report green for a claim it never checked.
+// schemaVersion 11 made `prefillAttributeKeys` optional inside `interactiveExperience` (absent:
+// the descriptor carries none) and schemaVersion 12 added the `slideChange` step of `slideTracking`.
 
 public enum LiveCreativeExpectations {
     /// The five keys schemaVersion 4 added plus the two schemaVersion 5 added.
@@ -23,7 +25,7 @@ public enum LiveCreativeExpectations {
 
     /// Keys of a live scenario's `slideTracking` block, of its steps, and of its `expect`.
     public static let slideTrackingKeys: Set<String> = ["steps", "expect"]
-    public static let slideStepKeys: Set<String> = ["slideView", "slideClick", "fireClick"]
+    public static let slideStepKeys: Set<String> = ["slideView", "slideClick", "fireClick", "slideChange"]
     public static let slideTrackingExpectKeys: Set<String> = ["beacons", "engineAcceptsEveryBeacon"]
     /// Keys of one element of `expect.creative.slides`.
     public static let slideKeys: Set<String> = ["slideId", "position", "contentKeys", "viewKeys", "clickKeys"]
@@ -39,6 +41,9 @@ public enum LiveCreativeExpectations {
         "requireVastXmlDecodes", "metadataIsSkippable", "skipOffsetSecondsEquals",
         "helperIsSkippable", "helperSkipOffsetEquals", "endCardModeEquals", "interactiveExperience",
     ])
+
+    /// Keys of a `slideChange` step (schemaVersion 12): `{"slide": 2, "change": "user"}`.
+    public static let slideChangeKeys: Set<String> = ["slide", "change"]
 
     /// Keys of an `expect.creative.interactiveExperience` object (schemaVersion 8).
     public static let interactiveExperienceKeys: Set<String> = ["type", "prefillAttributeKeys"]
@@ -155,7 +160,9 @@ public enum LiveCreativeExpectations {
     // MARK: interactiveExperience (live, schemaVersion 8)
 
     /// `expect.creative.interactiveExperience`: `false` (the creative carries no descriptor) or
-    /// `{ type, prefillAttributeKeys }` (it carries that descriptor, well formed). `launchURL` is
+    /// `{ type, prefillAttributeKeys }` (it carries that descriptor, well formed). From
+    /// schemaVersion 11 `prefillAttributeKeys` may be left out: `{ type }` alone asserts the type
+    /// and that the descriptor carries no prefill attribute keys. `launchURL` is
     /// the form's launch URL read through the SDK's testing seam (it is internal), and
     /// `receivedAt` is when the response arrived, which `expiresAt` must be after.
     ///
@@ -180,12 +187,15 @@ public enum LiveCreativeExpectations {
         guard let type = wanted["type"] as? String else {
             return out + ["interactiveExperience.type is a string (got \(describe(wanted["type"])))"]
         }
-        guard let keys = wanted["prefillAttributeKeys"] as? [String] else {
+        let listed = wanted["prefillAttributeKeys"]
+        if listed != nil, !(listed is [String]) {
             return out +
                 [
-                    "interactiveExperience.prefillAttributeKeys is a list of strings (got \(describe(wanted["prefillAttributeKeys"])))",
+                    "interactiveExperience.prefillAttributeKeys is a list of strings when present (got \(describe(listed)))",
                 ]
         }
+        // Absent means "none": a `{ type }` expectation is a claim that no key is prefilled.
+        let keys = listed as? [String] ?? []
         guard let actual = creative.interactiveExperience else {
             return out + ["the creative carries an interactiveExperience of type \(type) (got absent)"]
         }
@@ -270,13 +280,50 @@ public enum LiveCreativeExpectations {
         return nil
     }
 
+    /// A parsed `slideChange` step (schemaVersion 12).
+    public enum SlideChangeStep: Equatable {
+        case change(slide: Int, change: SlideChange)
+        case malformed(String)
+    }
+
+    /// Reads a `slideChange` step: `{"slide": <1-based Int>, "change": "user" | "automatic"}`.
+    /// Anything else (another `change`, a missing or non-int `slide`, an extra key, a value that
+    /// is not an object) is `.malformed` with the reason: a refusal to judge, never a guess.
+    public static func parseSlideChange(_ value: Any?) -> SlideChangeStep {
+        guard let object = value as? [String: Any] else {
+            return .malformed("slideChange is an object {slide, change} (got \(describe(value)))")
+        }
+        if let key = object.keys.sorted().first(where: { !slideChangeKeys.contains($0) }) {
+            return .malformed("slideChange names unknown key \(key) (known: \(slideChangeKeys.sorted()))")
+        }
+        // `is Bool` holds for a JSON 1 read by `JSONSerialization`: the type code tells them apart.
+        guard let slide = object["slide"] as? Int, !LatencyPairExpectations.isBoolean(object["slide"]),
+              slide >= 1
+        else {
+            return .malformed("slideChange.slide is a 1-based integer (got \(describe(object["slide"])))")
+        }
+        switch object["change"] as? String {
+        case "user": return .change(slide: slide, change: .user)
+        case "automatic": return .change(slide: slide, change: .automatic)
+        default:
+            return .malformed("slideChange.change is \"user\" or \"automatic\" (got \(describe(object["change"])))")
+        }
+    }
+
+    /// The `view` key a `slideChange` of `change` sends: `slide_swipe` (user) or `slide_auto_swipe`.
+    public static func swipeKey(for change: SlideChange) -> String {
+        change == .user ? "slide_swipe" : "slide_auto_swipe"
+    }
+
     /// `slideTracking.expect.beacons`: the exact list of first-party beacons the SDK dispatched,
     /// `dispatchedSteps` holding the tracking URLs observed during each of `steps`, in step order.
     ///
     /// The manifest lists the beacons as one ordered list, so each one is first tied to the step
     /// that can produce it, walking both in order: a `slideView` step owns at most one view of its
     /// slide, a `slideClick` step at most one view of its slide followed by at most one click of
-    /// it, and a `fireClick` step no first-party slide beacon. A beacon no step can own fails the
+    /// it, a `slideChange` step (schemaVersion 12) at most the view of its slide followed by at most
+    /// one swipe view of it (`slide_swipe` for a user move, `slide_auto_swipe` for an automatic one),
+    /// and a `fireClick` step no first-party slide beacon. A beacon no step can own fails the
     /// list. Each step's beacons are then compared as a multiset: the live runner sees requests as
     /// the transport starts loading them, which reflects transport order, not the order the SDK
     /// dispatched them in. The SDK's own dispatch order (view before click) is pinned offline by
@@ -298,8 +345,10 @@ public enum LiveCreativeExpectations {
         var next = 0
         for step in steps {
             var owned: [String] = []
-            func take(slide: Int, view: Bool) {
-                if next < wanted.count, wanted[next].slide == slide, wanted[next].isView == view {
+            func take(slide: Int, view: Bool, label: String? = nil) {
+                if next < wanted.count, wanted[next].slide == slide, wanted[next].isView == view,
+                   label == nil || wanted[next].label == label
+                {
                     owned.append(wanted[next].label)
                     next += 1
                 }
@@ -309,6 +358,9 @@ public enum LiveCreativeExpectations {
             } else if let n = step["slideClick"] as? Int {
                 take(slide: n, view: true)
                 take(slide: n, view: false)
+            } else if case let .change(n, change) = parseSlideChange(step["slideChange"]) {
+                take(slide: n, view: true, label: "slide \(n) view slide_view")
+                take(slide: n, view: true, label: "slide \(n) view \(swipeKey(for: change))")
             }
             perStep.append(owned)
         }
@@ -352,6 +404,9 @@ public enum LiveCreativeExpectations {
         for step in block["steps"] as? [[String: Any]] ?? [] {
             for key in step.keys.sorted() where !slideStepKeys.contains(key) {
                 out.append("slideTracking step names unknown key \(key)")
+            }
+            if step.keys.contains("slideChange"), case let .malformed(reason) = parseSlideChange(step["slideChange"]) {
+                out.append("slideTracking step: \(reason)")
             }
         }
         if creativeExpect["slides"] == nil {

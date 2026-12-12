@@ -107,7 +107,7 @@ public enum LatencyPairExpectations {
     /// A JSON boolean, not a number or a string. `JSONSerialization` hands both booleans and
     /// numbers over as `NSNumber` (and `is Bool` holds for `0`/`1` too), so the check reads the
     /// number's type code: `c` for a boolean on Apple platforms and on Linux, never for a JSON number.
-    private static func isBoolean(_ value: Any?) -> Bool {
+    static func isBoolean(_ value: Any?) -> Bool {
         guard let number = value as? NSNumber else { return false }
         return String(cString: number.objCType) == "c"
     }

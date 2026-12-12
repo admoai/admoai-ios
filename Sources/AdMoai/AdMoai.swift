@@ -543,7 +543,42 @@ public struct AdMoai {
         fireThirdPartyTrackers(creative.tracking, event: .click(key: Self.slideDefaultClickKey))
     }
 
+    /// Reports that the Carousel **moved to a slide**, and who moved it. Free.
+    ///
+    /// Call it once each time a different slide settles on screen after the first one, from the
+    /// pager's "page changed" callback (not on every scroll frame):
+    ///
+    /// - ``SlideChange/user``: the user moved it — a drag, a swipe, an arrow or a dot.
+    /// - ``SlideChange/automatic``: your app moved it on its own — an auto-play timer, never a
+    ///   move the user asked for with an arrow or a dot.
+    ///
+    /// It sends the slide's pending `slide_view` first (exactly what ``trackSlideView(_:)``
+    /// sends, so never call both for the same move), then the slide's `slide_swipe` for a user's
+    /// move or `slide_auto_swipe` for an automatic one. Each is sent **once per slide per decision
+    /// response**: moving back to a slide, or looping through the Carousel again, sends nothing
+    /// more. A new response carries new signed URLs and counts again.
+    ///
+    /// The first slide shown when the Carousel appears is a view, not a move: report it with
+    /// ``trackSlideView(_:)``.
+    ///
+    /// A swipe is never billed and never fires a third-party tracker. A slide served without the
+    /// swipe tracker (an older engine) sends its view only; nothing fails.
+    public func trackSlideChange(to slide: Slide, by change: SlideChange) {
+        slideDispatchLock.lock()
+        defer { slideDispatchLock.unlock() }
+        // The view first, under the same lock, so a swipe never reaches the network before the
+        // view of its slide (the same rule a click follows).
+        trackSlideView(slide)
+        let key = change == .user ? Self.slideSwipeKey : Self.slideAutoSwipeKey
+        let swipes = (slide.tracking?.views ?? []).filter { $0.key == key }
+        for item in swipes where slideViewLedger.claim(item.url) {
+            fire(item.url, slide.tracking?.timingTag)
+        }
+    }
+
     private static let slideViewKey = "slide_view"
+    private static let slideSwipeKey = "slide_swipe"
+    private static let slideAutoSwipeKey = "slide_auto_swipe"
     private static let slideDefaultClickKey = "default"
 
     // MARK: - Standard format custom events

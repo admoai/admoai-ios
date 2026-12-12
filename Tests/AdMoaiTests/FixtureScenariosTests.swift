@@ -356,6 +356,15 @@ extension MockNetworkTests {
                     sdk.trackSlideView(live.slides[n - 1])
                 } else if let n = step["slideClick"] as? Int {
                     sdk.trackSlideClick(live.slides[n - 1], in: live)
+                } else if case let .change(n, change) = LiveCreativeExpectations.parseSlideChange(step["slideChange"]) {
+                    guard live.slides.indices.contains(n - 1) else {
+                        Issue
+                            .record(
+                                "\(scenario.id): slideChange names slide \(n), the creative has \(live.slides.count)"
+                            )
+                        return
+                    }
+                    sdk.trackSlideChange(to: live.slides[n - 1], by: change)
                 } else if step["newResponse"] != nil {
                     current += 1
                     _ = try creative(current)

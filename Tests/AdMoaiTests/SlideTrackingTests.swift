@@ -9,12 +9,42 @@ import Testing
 //   I want one call per slide view and per slide click
 //   So that each slide is counted once per served response and every tap is billed once
 //
+// Feature: A user's move and an automatic move are reported apart
+//   As a publisher's tech team
+//   I want to say who moved the Carousel to the slide now on screen
+//   So that a user's swipe and an auto-play advance are counted separately, once per slide
+//
+//   Scenario: A user swipes to a slide not yet seen
+//     When the app reports a user move to slide 2
+//     Then the slide's view is sent, then its swipe, and nothing else
+//   Scenario: An auto-play timer advances to a slide
+//     When the app reports an automatic move to slide 2
+//     Then the slide's view is sent, then its auto-swipe, never a swipe
+//   Scenario: Each kind of move is counted once per slide per response
+//     When the same move to the same slide is reported again
+//     Then nothing is sent, and a new response counts again
+//   Scenario: The first show is not a move
+//     When the app reports slide 1 as viewed
+//     Then no swipe of either kind is sent
+//
 // The shared cross-SDK scenarios (F16-F20) run in `FixtureScenariosTests`; these tests pin the
 // same rules on hand-built creatives, plus the edges the manifest does not name.
 
-private func slideJSON(_ n: Int, views: Bool = true, clicks: Bool = true) -> String {
+private func slideJSON(
+    _ n: Int, views: Bool = true, clicks: Bool = true, swipe: Bool = false, autoSwipe: Bool = false
+) -> String {
+    var viewEntries: [String] = []
+    if views {
+        viewEntries.append(#"{"key": "slide_view", "url": "https://t/slide\#(n)/view"}"#)
+    }
+    if swipe {
+        viewEntries.append(#"{"key": "slide_swipe", "url": "https://t/slide\#(n)/swipe"}"#)
+    }
+    if autoSwipe {
+        viewEntries.append(#"{"key": "slide_auto_swipe", "url": "https://t/slide\#(n)/autoswipe"}"#)
+    }
     let tracking = [
-        views ? #""views": [{"key": "slide_view", "url": "https://t/slide\#(n)/view"}]"# : nil,
+        viewEntries.isEmpty ? nil : #""views": [\#(viewEntries.joined(separator: ","))]"#,
         clicks ? #""clicks": [{"key": "default", "url": "https://t/slide\#(n)/click"}]"# : nil,
     ].compactMap { $0 }.joined(separator: ",")
     return """
@@ -274,6 +304,163 @@ extension MockNetworkTests {
             sdk.trackSlideClick(creative.slides[0], in: creative)
             await expectRequests(1)
             #expect(sent() == ["https://t/custom/slide_view"], "no default click: no click, no fan-out")
+        }
+
+        // MARK: slide changes
+
+        private func swipeCreative(slides: Int = 2) throws -> Creative {
+            try creative(slides: (1 ... slides).map { slideJSON($0, swipe: true, autoSwipe: true) })
+        }
+
+        private func observe(_ sdk: AdMoai) -> DispatchLog {
+            let log = DispatchLog()
+            sdk.beaconSession.observeDispatches { log.append($0.url?.absoluteString ?? "") }
+            return log
+        }
+
+        @Test func aUserMoveToAnUnseenSlideSendsTheViewThenTheSwipe() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            let dispatched = observe(sdk)
+            defer { sdk.beaconSession.observeDispatches(nil) }
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            await expectRequests(2)
+            #expect(dispatched.urls == ["https://t/slide2/view", "https://t/slide2/swipe"])
+        }
+
+        @Test func anAutomaticMoveSendsTheViewThenTheAutoSwipeNeverTheSwipe() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            let dispatched = observe(sdk)
+            defer { sdk.beaconSession.observeDispatches(nil) }
+            sdk.trackSlideChange(to: creative.slides[1], by: .automatic)
+            await expectRequests(2)
+            #expect(dispatched.urls == ["https://t/slide2/view", "https://t/slide2/autoswipe"])
+            #expect(!sent().contains("https://t/slide2/swipe"))
+        }
+
+        @Test func aUserMoveToAnAlreadyViewedSlideSendsOnlyTheSwipe() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideView(creative.slides[1])
+            await expectRequests(1)
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            await expectRequests(1)
+            #expect(sent() == ["https://t/slide2/swipe"])
+        }
+
+        @Test func theSameMoveToTheSameSlideIsSentOncePerResponse() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            await expectRequests(2)
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[0], by: .automatic)
+            sdk.trackSlideChange(to: creative.slides[0], by: .automatic)
+            await expectRequests(2)
+            #expect(Set(sent()) == ["https://t/slide1/view", "https://t/slide1/autoswipe"])
+        }
+
+        @Test func aUserMoveThenAnAutomaticMoveToTheSameSlideSendsEachKindOnce() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            sdk.trackSlideChange(to: creative.slides[1], by: .automatic)
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            sdk.trackSlideChange(to: creative.slides[1], by: .automatic)
+            await expectRequests(3)
+            #expect(sent().sorted() == [
+                "https://t/slide2/autoswipe",
+                "https://t/slide2/swipe",
+                "https://t/slide2/view",
+            ])
+        }
+
+        @Test func theFirstShowSendsNoSwipeOfEitherKind() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideView(creative.slides[0])
+            sdk.trackSlideViews(creative.slides)
+            await expectRequests(2)
+            #expect(Set(sent()) == ["https://t/slide1/view", "https://t/slide2/view"])
+        }
+
+        @Test func aSlideWithoutSwipeEntriesSendsTheViewOnlyAndAnUntrackedSlideNothing() async throws {
+            let creative = try creative(slides: [
+                slideJSON(1),
+                #"{"slideId": "slide_2", "position": 2, "contents": []}"#,
+            ])
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[0], by: .user)
+            sdk.trackSlideChange(to: creative.slides[0], by: .automatic)
+            sdk.trackSlideChange(to: creative.slides[1], by: .user)
+            sdk.trackSlideChange(to: creative.slides[1], by: .automatic)
+            await expectRequests(1)
+            #expect(sent() == ["https://t/slide1/view"], "an older engine: the view only, nothing fails")
+        }
+
+        @Test func aSlideChangeNeverFansOutThirdPartyTrackers() async throws {
+            let creative = try swipeCreative()
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: creative.slides[0], by: .user)
+            sdk.trackSlideChange(to: creative.slides[1], by: .automatic)
+            await expectRequests(4)
+            #expect(sent().allSatisfy { $0.hasPrefix("https://t/") })
+        }
+
+        @Test func aNewResponseCountsTheSameSlideAgain() async throws {
+            let first = try swipeCreative()
+            let second = try creative(slides: [
+                #"""
+                {"slideId": "slide_1", "position": 1, "contents": [], "tracking": {"views": [
+                  {"key": "slide_view", "url": "https://t/r2/slide1/view"},
+                  {"key": "slide_swipe", "url": "https://t/r2/slide1/swipe"}]}}
+                """#,
+            ])
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: first.slides[0], by: .user)
+            await expectRequests(2)
+            MockURLProtocol.reset()
+            sdk.trackSlideChange(to: second.slides[0], by: .user)
+            await expectRequests(2)
+            #expect(Set(sent()) == ["https://t/r2/slide1/view", "https://t/r2/slide1/swipe"])
+        }
+
+        /// Many threads move to and view the same slide: its view goes out once, before its swipe,
+        /// and its swipe goes out once.
+        @Test func slideChangesRacingEachOtherAndAViewStillSendTheViewOnceAndFirst() async throws {
+            let creative = try swipeCreative(slides: 1)
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            let dispatched = observe(sdk)
+            defer { sdk.beaconSession.observeDispatches(nil) }
+            let slide = creative.slides[0]
+            let group = DispatchGroup()
+            for index in 0 ..< 16 {
+                group.enter()
+                DispatchQueue.global().async {
+                    if index % 3 == 0 {
+                        sdk.trackSlideView(slide)
+                    } else {
+                        sdk.trackSlideChange(to: slide, by: .user)
+                    }
+                    group.leave()
+                }
+            }
+            _ = group.wait(timeout: .now() + 5)
+            await expectRequests(2)
+            #expect(dispatched.urls == ["https://t/slide1/view", "https://t/slide1/swipe"])
         }
     }
 }

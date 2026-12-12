@@ -71,6 +71,7 @@ AdMoai.trackPointClick(_:)  method  func trackPointClick(_ point: MatchedPoint)
 AdMoai.trackPointTap(_:)  method  func trackPointTap(_ point: MatchedPoint)
 AdMoai.trackPointView(_:)  method  func trackPointView(_ point: MatchedPoint)
 AdMoai.trackPointViews(_:)  method  func trackPointViews(_ points: [MatchedPoint])
+AdMoai.trackSlideChange(to:by:)  method  func trackSlideChange(to slide: Slide, by change: SlideChange)
 AdMoai.trackSlideClick(_:in:)  method  func trackSlideClick(_ slide: Slide, in creative: Creative)
 AdMoai.trackSlideView(_:)  method  func trackSlideView(_ slide: Slide)
 AdMoai.trackSlideViews(_:)  method  func trackSlideViews(_ slides: [Slide])
@@ -536,6 +537,9 @@ Slide.init(from:)  init  init(from decoder: any Decoder) throws
 Slide.position  property  let position: Int
 Slide.slideId  property  let slideId: String
 Slide.tracking  property  let tracking: SlideTracking?
+SlideChange  enum  enum SlideChange
+SlideChange.automatic  case  case automatic
+SlideChange.user  case  case user
 SlideTracking  struct  struct SlideTracking
 SlideTracking.clicks  property  let clicks: [TrackingItem]?
 SlideTracking.init(from:)  init  init(from decoder: any Decoder) throws
