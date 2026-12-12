@@ -522,13 +522,16 @@ private func assertStandardFormat(
 }
 
 /// `expect.creative.interactiveExperience` (schemaVersion 8): the pure check lives in
-/// `ManifestExpectations`; this reads the launch URL through the SDK's testing seam.
+/// `ManifestExpectations`; this reads the launch URL through the SDK's testing seam, from the
+/// survey form when the creative carries a survey (schemaVersion 11).
 private func assertInteractiveExperience(
     _ wanted: Any, _ creative: Creative, receivedAt: Date, _ notes: inout [String]
 ) throws {
     var launchURL: URL?
     if case let .leadGeneration(experience) = creative.interactiveExperience {
         launchURL = experience.launchUrlForTesting
+    } else if let form = creative.formExperience {
+        launchURL = form.launchUrlForTesting
     }
     let failures = LiveCreativeExpectations.interactiveExperienceFailures(
         wanted, creative: creative, launchURL: launchURL, receivedAt: receivedAt

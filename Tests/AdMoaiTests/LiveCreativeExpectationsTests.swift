@@ -368,6 +368,72 @@ struct LiveCreativeExpectationsTests {
             .count == 1, "present but not a list is still refused")
     }
 
+    private func surveyCreative(
+        type: String = "preference_collector", formId: String = "form_01",
+        expiresAt: String = "2026-11-12T15:15:00Z"
+    ) throws -> Creative {
+        let wire: JSON = [
+            "contents": [JSON](),
+            "metadata": JSON(),
+            "advertiser": ["name": "A"],
+            "tracking": JSON(),
+            "interactiveExperience": [
+                "type": type,
+                "formId": formId,
+                "preparedVersionId": "form_version_01",
+                "formInstanceId": "form_instance_01",
+                "launchUrl": "https://api.admoai.com/v1/interactive-experiences/form",
+                "preparationToken": "tok.preparation",
+                "expiresAt": expiresAt,
+            ] as JSON,
+        ]
+        return try JSONDecoder().decode(Creative.self, from: JSONSerialization.data(withJSONObject: wire))
+    }
+
+    @Test func aSurveyTypeAloneHoldsOnBothReadings() throws {
+        let survey = try surveyCreative()
+        #expect(survey.formExperience?.type == .preferenceCollector)
+        #expect(ieFailures(["type": "preference_collector"], survey).isEmpty)
+    }
+
+    /// IE14 of @admoai/sdk-scenarios 4.11.0 (adhub#8304), its expectation verbatim.
+    @Test func scenarioIE14HoldsOnASurveyCreative() throws {
+        let ie14 = try JSONSerialization.jsonObject(
+            with: Data(#"{"type": "preference_collector"}"#.utf8)
+        )
+        let survey = try surveyCreative()
+        #expect(ieFailures(ie14, survey).isEmpty)
+        #expect(survey.interactiveExperience == .unsupported(type: "preference_collector"),
+                "the lead-form view of a survey stays unsupported")
+    }
+
+    @Test func aSurveyClaimWithPrefillKeysFails() throws {
+        let failures = try ieFailures(
+            ["type": "preference_collector", "prefillAttributeKeys": ["email"]], surveyCreative()
+        )
+        #expect(failures ==
+            ["interactiveExperience.prefillAttributeKeys is empty for type preference_collector (claimed [\"email\"])"])
+    }
+
+    /// The v11 shape keeps every v8 assertion for a survey: ids, launch URL, expiry.
+    @Test func aSurveyClaimHoldsTheFormToTheV8Assertions() throws {
+        let typeOnly: JSON = ["type": "preference_collector"]
+        #expect(try ieFailures(typeOnly, surveyCreative(formId: "survey_01")) ==
+            ["interactiveExperience.formId starts with form_ (got survey_01)"])
+        #expect(try ieFailures(typeOnly, surveyCreative(expiresAt: "2026-11-12T14:00:00Z")).count == 1)
+        #expect(try ieFailures(typeOnly, surveyCreative(), launch: nil) ==
+            ["interactiveExperience.launchUrl is readable (got absent)"])
+        #expect(try ieFailures(typeOnly, surveyCreative(), launch: URL(string: "https://api.admoai.com/v1/form?x=1"))
+            .count == 1)
+    }
+
+    @Test func aSurveyClaimFailsWithoutASurveyForm() throws {
+        let failures = try ieFailures(["type": "preference_collector"], leadGenerationCreative())
+        #expect(failures.contains { $0.hasPrefix("formExperience is a preference_collector form") })
+        #expect(try ieFailures(["type": "preference_collector"], surveyCreative(type: "quiz")).count == 2,
+                "an unknown type is neither a survey form nor unsupported preference_collector")
+    }
+
     // MARK: schemaVersion 12: the slideChange step
 
     private func change(_ slide: Any, _ kind: Any) -> JSON {
