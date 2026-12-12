@@ -15,7 +15,8 @@ import Foundation
 // every beacon" check shared with `pinTracking`. A key this file does not know is a failure,
 // never ignored: a runner that skipped a key would report green for a claim it never checked.
 // schemaVersion 11 made `prefillAttributeKeys` optional inside `interactiveExperience` (absent:
-// the descriptor carries none) and schemaVersion 12 added the `slideChange` step of `slideTracking`.
+// the descriptor carries none; a `preference_collector` claim also asserts `formExperience` is a
+// survey) and schemaVersion 12 added the `slideChange` step of `slideTracking`.
 
 public enum LiveCreativeExpectations {
     /// The five keys schemaVersion 4 added plus the two schemaVersion 5 added.
@@ -162,7 +163,8 @@ public enum LiveCreativeExpectations {
     /// `expect.creative.interactiveExperience`: `false` (the creative carries no descriptor) or
     /// `{ type, prefillAttributeKeys }` (it carries that descriptor, well formed). From
     /// schemaVersion 11 `prefillAttributeKeys` may be left out: `{ type }` alone asserts the type
-    /// and that the descriptor carries no prefill attribute keys. `launchURL` is
+    /// and that the descriptor carries no prefill attribute keys; for `preference_collector` it holds
+    /// the survey's `formExperience` to the same well-formedness. `launchURL` is
     /// the form's launch URL read through the SDK's testing seam (it is internal), and
     /// `receivedAt` is when the response arrived, which `expiresAt` must be after.
     ///
@@ -200,6 +202,26 @@ public enum LiveCreativeExpectations {
             return out + ["the creative carries an interactiveExperience of type \(type) (got absent)"]
         }
         guard type == "lead_generation" else {
+            // Only a Lead Generation form asks the app for values: no other type carries prefill keys.
+            if !keys.isEmpty {
+                out.append("interactiveExperience.prefillAttributeKeys is empty for type \(type) (claimed \(keys))")
+            }
+            // A survey reads as `.unsupported` through `interactiveExperience` (unchanged since
+            // 1.12.0) and as its own form through `formExperience`, which this SDK can open; the
+            // v11 shape holds that form to every v8 assertion but the prefill list.
+            if type == FormExperienceType.preferenceCollector.rawValue {
+                if let form = creative.formExperience, form.type == .preferenceCollector {
+                    out += descriptorFailures(
+                        ids: (form.formId, form.preparedVersionId, form.formInstanceId),
+                        expiresAt: form.expiresAt, launchURL: launchURL, receivedAt: receivedAt
+                    )
+                } else {
+                    out
+                        .append(
+                            "formExperience is a \(type) form (got \(describe(creative.formExperience?.type.rawValue)))"
+                        )
+                }
+            }
             if case let .unsupported(actualType) = actual, actualType == type {
                 return out
             }
@@ -212,18 +234,31 @@ public enum LiveCreativeExpectations {
         if gotKeys != keys {
             out.append("interactiveExperience.prefillAttributeKeys is \(keys), in that order (got \(gotKeys))")
         }
+        return out + descriptorFailures(
+            ids: (experience.formId, experience.preparedVersionId, experience.formInstanceId),
+            expiresAt: experience.expiresAt, launchURL: launchURL, receivedAt: receivedAt
+        )
+    }
+
+    /// What the decoder does not hold for any form type: the id prefixes, a clean https launch URL,
+    /// and an expiry after the response arrived.
+    private static func descriptorFailures(
+        ids: (formId: String, preparedVersionId: String, formInstanceId: String),
+        expiresAt: Date, launchURL: URL?, receivedAt: Date
+    ) -> [String] {
+        var out: [String] = []
         for (name, value, prefix) in [
-            ("formId", experience.formId, "form_"),
-            ("preparedVersionId", experience.preparedVersionId, "form_version_"),
-            ("formInstanceId", experience.formInstanceId, "form_instance_"),
+            ("formId", ids.formId, "form_"),
+            ("preparedVersionId", ids.preparedVersionId, "form_version_"),
+            ("formInstanceId", ids.formInstanceId, "form_instance_"),
         ] where !value.hasPrefix(prefix) {
             out.append("interactiveExperience.\(name) starts with \(prefix) (got \(value))")
         }
         out += launchURLFailures(launchURL)
-        if experience.expiresAt <= receivedAt {
+        if expiresAt <= receivedAt {
             out
                 .append(
-                    "interactiveExperience.expiresAt is after the response was received (got \(experience.expiresAt), received \(receivedAt))"
+                    "interactiveExperience.expiresAt is after the response was received (got \(expiresAt), received \(receivedAt))"
                 )
         }
         return out
