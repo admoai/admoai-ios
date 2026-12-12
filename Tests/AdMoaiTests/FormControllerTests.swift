@@ -166,7 +166,8 @@ struct FormControllerTests {
                 transport: transport,
                 logger: Logger(subsystem: "test", category: "FormControllerTests"),
                 scheduler: scheduler,
-                optIn: box
+                optIn: box,
+                prefillTimeoutMs: Harness.prefillTimeoutMs
             )
             controller.delegate = recorder
         }
@@ -186,9 +187,15 @@ struct FormControllerTests {
                 transport: transport,
                 logger: Logger(subsystem: "test", category: "FormControllerTests"),
                 scheduler: scheduler,
-                optIn: box
+                optIn: box,
+                prefillTimeoutMs: Harness.prefillTimeoutMs
             )
         }
+
+        /// The provider's lookup runs on the real clock, not the manual scheduler: a loaded CI
+        /// simulator can take longer than the production 1.5 s, and an expired lookup sends empty
+        /// values. These scenarios are not about that timeout (LeadFormControllerTests is).
+        static let prefillTimeoutMs = 30000
 
         var sent: [Sent] {
             transport.sentTexts.compactMap {
@@ -268,7 +275,7 @@ struct FormControllerTests {
                 "requestedAttributeKeys": .array([.string("email")]),
                 "events": .array([]),
             ], instanceId: instanceId)
-            for _ in 0 ..< 400 where !sentTypes.contains("prefill") {
+            for _ in 0 ..< 6000 where !sentTypes.contains("prefill") {
                 try? await Task.sleep(nanoseconds: 5_000_000)
             }
             runtime("prefill_applied", instanceId: instanceId)
