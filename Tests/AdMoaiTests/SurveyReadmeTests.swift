@@ -20,6 +20,7 @@ import Testing
 //   compile inside a test-only scaffold standing for the Quick start's `LeadFormHost`, only where UIKit exists.
 // Scenario: The standalone survey-only listing (`SurveyAd`) compiles as in the README, only where UIKit and
 //   SafariServices exist.
+// Scenario: README "Journey surveys": the Journey screen predicate and the next-screen request compile as in the README.
 struct SurveyReadmeListing {
     // SURVEY-README-BEGIN
     // swiftformat:disable all
@@ -220,6 +221,28 @@ struct SurveyReadmeListing {
     // swiftformat:enable all
     // SURVEY-README-END
 #endif
+
+/// README "Journey surveys": the Journey screen listing, as in the README.
+struct JourneySurveyReadmeListing {
+    // SURVEY-README-BEGIN
+    // swiftformat:disable all
+    /// A Journey screen that is a survey: open it like any survey, with a new controller per serve.
+    func isJourneySurvey(_ creative: Creative) -> Bool {
+        creative.isJourneyAd && creative.formExperience?.type == .preferenceCollector
+    }
+
+    /// The next screen of the viewer's Journey on `placement`. Call it with the same session every time;
+    /// the stage after a survey comes on the next request, whatever the viewer did with the survey.
+    func nextJourneyScreen(_ sdk: AdMoai, placement: String) async throws -> Creative? {
+        let request = sdk.createRequestBuilder()           // inherits the session's sticky sessionId
+            .addPlacement(key: placement)
+            .setJourneyOpt(.optIn)
+            .build()
+        return try await sdk.requestAds(request).body.data?.first?.creatives?.first
+    }
+    // swiftformat:enable all
+    // SURVEY-README-END
+}
 
 struct SurveyReadmeTests {
     // Scenario: A device that cannot host the form reports surveys as not enabled.
