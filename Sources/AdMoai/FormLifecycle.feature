@@ -107,3 +107,44 @@ Feature: A survey reports each step once, expires before a dead tap, and recover
     Given a visible survey
     When its surface is hidden and shown again
     Then the page hears became_hidden then became_visible, and form_open is fired once
+
+  # Reopening a survey (PC-BR-143, PC-BR-164, PC-BR-165, PC-BR-166, PC-BR-175). The serve's 15-minute
+  # deadline ends only a survey this SDK has never opened. Once one is opened, its session belongs to
+  # the engine: a new controller on the same creative loads the same form instance, and the page shows
+  # the saved answers, or the engine's own expiry 60 minutes from the first open. The SDK keeps no
+  # 60-minute timer of its own.
+
+  Scenario: An opened survey reopens with a new controller after the serve deadline
+    Given a survey that was opened, reached its first step, and was disposed
+    When the app makes a new controller for the same creative 20 minutes after the serve and the viewer taps
+    Then the new controller loads the same launch address and form instance, is never expired, and is shown
+
+  Scenario: A survey never opened expires after the serve deadline as before
+    Given a survey creative this SDK never opened
+    When the app makes a controller for it 16 minutes after the serve and the viewer taps
+    Then the controller is expired and loads nothing
+
+  Scenario: A survey tapped but never activated is not an opened survey
+    Given a survey that was tapped and disposed before the page activated it
+    When the app makes a new controller for the same creative after the serve deadline and the viewer taps
+    Then the controller is expired and loads nothing
+
+  Scenario: A user change forgets which surveys were opened
+    Given a survey that was opened and disposed
+    When the signed-in user changes and the app makes a new controller for the same creative after the serve deadline
+    Then the controller is expired and loads nothing
+
+  Scenario: A reopened survey ends only when the page reports the engine's expiry
+    Given a new controller on an opened survey, 75 minutes after the serve
+    When the page prepares, the viewer taps, and the page reports prepare_failed with expired
+    Then the controller is prepared and activating until the page's answer, then expired
+
+  Scenario: A survey hidden without being disposed shows again after the serve deadline
+    Given a visible survey
+    When its surface is hidden, 20 minutes pass, and it is shown again
+    Then it is visible on the same page, with no new load and no expiry
+
+  Scenario: A lead form is never reopened past its deadline
+    Given a lead form that was opened and disposed
+    When the app makes a new controller for the same creative after the deadline and the viewer taps
+    Then the controller is expired and loads nothing

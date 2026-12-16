@@ -204,6 +204,10 @@ public final class LeadFormController {
     private var appInBackground = false
     /// A survey's step URLs and what was fired; `nil` for a lead form, which never fires steps.
     private let stepEvents: FormStepEvents?
+    /// A survey this SDK instance already opened (a new controller on the same creative after
+    /// `dispose()`): its session belongs to the engine, which judges it and answers through the page,
+    /// so the serve's deadline never ends it here and no local expiry runs (PC-BR-164, PC-BR-166).
+    private let reopensOpenedSurvey: Bool
     /// A survey's preparation deadline, counted in the foreground; `nil` for a lead form.
     private var expiryClock: PausableClock?
     /// A retry that reloads the page started, and its new main frame has not committed yet: whatever
@@ -273,6 +277,8 @@ public final class LeadFormController {
         self.prefillTimeoutMs = prefillTimeoutMs
         generation = optIn.snapshot().generation
         stepEvents = experience.type == .preferenceCollector ? FormStepEvents() : nil
+        reopensOpenedSurvey = experience.type == .preferenceCollector
+            && optIn.surveyWasOpened(experience.formInstanceId)
         tracking = LeadFormTracking(
             send: fireTracking,
             timing: experience.timingTag.timing,
@@ -448,7 +454,12 @@ public final class LeadFormController {
     /// clock when the descriptor was decoded with one, so the device's clock (set wrong, or changed
     /// while the form waited) neither expires a good form nor keeps a lapsed one alive; a descriptor
     /// built without one is judged by its `expiresAt` against the clock.
+    ///
+    /// A survey this SDK already opened is never past it: the engine's clock is the only one.
     private func isPastDeadline() -> Bool {
+        if reopensOpenedSurvey {
+            return false
+        }
         if let deadline = experience.deadlineMonotonicNs {
             return monotonicNowNs() >= deadline
         }
@@ -544,7 +555,7 @@ public final class LeadFormController {
     /// expires on the server whatever the app does): the timer sleeps with the app, and coming back
     /// judges the deadline at once. A lead form never schedules this: the app's `open` expires it.
     private func startExpiryIfSurvey() {
-        guard experience.type == .preferenceCollector else { return }
+        guard experience.type == .preferenceCollector, !reopensOpenedSurvey else { return }
         let remainingMs: Int
         if let deadline = experience.deadlineMonotonicNs {
             // One clock read for the comparison and the subtraction, so an overdue deadline is
@@ -926,6 +937,7 @@ public final class LeadFormController {
             tracking.activated(events: events)
             stepEvents?.activatedAgain()
             cancelExpiry()
+            optIn.markSurveyOpened(experience.formInstanceId)
             // A survey asks the app for no values: no prefill is exchanged and it is ready at once.
             set(.readyToShow)
             if surfaceVisible {

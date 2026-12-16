@@ -135,7 +135,8 @@ struct FormLifecycleTests {
         init(
             _ type: FormExperienceType,
             withTiming: Bool = false,
-            optIn given: InteractiveExperienceBox? = nil
+            optIn given: InteractiveExperienceBox? = nil,
+            deadlineInMs: Int = FormLifecycleTests.deadlineMs
         ) {
             // With no box, a survey gets one where surveys are declared, as `makeFormController` requires.
             let optIn = given ?? InteractiveExperienceBox()
@@ -154,7 +155,8 @@ struct FormLifecycleTests {
                 launchUrl: URL(string: "https://forms.example.invalid/launch?x=1")!,
                 prefillAttributeKeys: type == .leadGeneration ? [.email] : [],
                 preparationToken: "tok_SECRET_123",
-                deadlineMonotonicNs: monotonic.ns + UInt64(FormLifecycleTests.deadlineMs) * 1_000_000,
+                // Negative: the serve's deadline passed before this controller was made.
+                deadlineMonotonicNs: UInt64(Int64(monotonic.ns) + Int64(deadlineInMs) * 1_000_000),
                 timingTag: DecisionTimingTag(withTiming ? timing : nil)
             )
             controller = LeadFormController(
@@ -495,5 +497,131 @@ struct FormLifecycleTests {
         await Self.waitUntil { !h.fired.urls.isEmpty }
         await Self.settle()
         #expect(h.fired.urls.count == 1)
+    }
+
+    // MARK: - Reopening a survey
+
+    /// The serve's 15-minute deadline, and a time past it.
+    private static let serveDeadlineMs = 15 * 60000
+    private static func servedMinutesAgo(_ minutes: Int) -> Int {
+        serveDeadlineMs - minutes * 60000
+    }
+
+    private static func declaredBox() -> InteractiveExperienceBox {
+        let box = InteractiveExperienceBox()
+        box.setPreferenceCollector(true)
+        return box
+    }
+
+    // Scenario: An opened survey reopens with a new controller after the serve deadline
+    @Test func anOpenedSurveyReopensWithANewControllerAfterTheServeDeadline() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.reachVisible()
+        first.stepEvent("step_1", "s1")
+        first.reach("step_1")
+        first.controller.dispose()
+
+        let reopened = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(20))
+        #expect(reopened.controller.state == .idle)
+        reopened.scheduler.advance(ms: Self.serveDeadlineMs)
+        #expect(reopened.controller.state == .idle, "no local expiry runs for an opened survey")
+        reopened.open()
+        #expect(reopened.sentTypes.contains("activate"))
+        reopened.activated()
+        reopened.controller.surfaceDidBecomeVisible()
+        #expect(reopened.controller.state == .visible)
+        #expect(!reopened.recorder.states.contains(.expired))
+        #expect(reopened.transport.loads.count == 1)
+        let load = reopened.transport.loads.first
+        #expect(load?.absoluteString.hasPrefix("https://forms.example.invalid/launch?x=1#") == true)
+        #expect(load?.fragment?.contains("instanceId=\(Self.instanceId)") == true)
+    }
+
+    // Scenario: A survey never opened expires after the serve deadline as before
+    @Test func aSurveyNeverOpenedExpiresAfterTheServeDeadlineAsBefore() {
+        let h = Harness(.preferenceCollector, optIn: Self.declaredBox(), deadlineInMs: Self.servedMinutesAgo(16))
+        h.controller.open()
+        #expect(h.controller.state == .expired)
+        #expect(h.transport.loads.isEmpty)
+    }
+
+    // Scenario: A survey tapped but never activated is not an opened survey
+    @Test func aSurveyTappedButNeverActivatedIsNotAnOpenedSurvey() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.open()
+        #expect(first.controller.state == .activating)
+        first.controller.dispose()
+
+        let again = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(20))
+        again.controller.open()
+        #expect(again.controller.state == .expired)
+        #expect(again.transport.loads.isEmpty)
+    }
+
+    // Scenario: A user change forgets which surveys were opened
+    @Test func aUserChangeForgetsWhichSurveysWereOpened() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.reachVisible()
+        first.controller.dispose()
+        box.userDidChangeNow()
+
+        let again = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(20))
+        again.controller.open()
+        #expect(again.controller.state == .expired)
+        #expect(again.transport.loads.isEmpty)
+    }
+
+    // Scenario: A reopened survey ends only when the page reports the engine's expiry
+    @Test func aReopenedSurveyEndsOnlyWhenThePageReportsTheEnginesExpiry() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.reachVisible()
+        first.controller.dispose()
+
+        let reopened = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(75))
+        reopened.prepare()
+        #expect(reopened.controller.state == .prepared, "the serve's expiry is not the session's")
+        reopened.controller.open()
+        #expect(reopened.controller.state == .activating)
+        // The session's 60 minutes from the first open are the engine's to judge; the page says so.
+        reopened.runtime("prepare_failed", ["errorCode": .string("expired"), "retryable": .bool(false)])
+        #expect(reopened.controller.state == .expired)
+    }
+
+    // Scenario: A survey hidden without being disposed shows again after the serve deadline
+    @Test func aSurveyHiddenWithoutBeingDisposedShowsAgainAfterTheServeDeadline() {
+        let h = Harness(.preferenceCollector)
+        h.reachVisible()
+        h.controller.surfaceDidBecomeHidden()
+        #expect(h.controller.state == .readyToShow)
+        h.monotonic.advance(ms: 20 * 60000)
+        h.scheduler.advance(ms: 20 * 60000)
+        h.controller.surfaceDidBecomeVisible()
+        #expect(h.controller.state == .visible)
+        #expect(h.transport.loads.count == 1)
+        #expect(!h.recorder.states.contains(.expired))
+    }
+
+    // Scenario: A lead form is never reopened past its deadline
+    @Test func aLeadFormIsNeverReopenedPastItsDeadline() {
+        final class Provider: LeadFormValueProvider {
+            let availableKeys: Set<StandardAttributeKey> = [.email]
+        }
+        let provider = Provider()
+        let box = InteractiveExperienceBox()
+        box.set(provider)
+        let first = Harness(.leadGeneration, optIn: box)
+        first.open()
+        first.activated(survey: false)
+        first.controller.dispose()
+
+        let again = Harness(.leadGeneration, optIn: box, deadlineInMs: -1)
+        again.controller.open()
+        #expect(again.controller.state == .expired)
+        #expect(again.transport.loads.isEmpty)
+        withExtendedLifetime(provider) {}
     }
 }

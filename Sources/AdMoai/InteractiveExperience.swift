@@ -65,6 +65,11 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     private var supportsSecureFormView: Bool
     private var currentGeneration = 0
     private var live: [LiveController] = []
+    /// The form instances of the surveys this SDK instance opened (the page activated them). Once
+    /// a survey is opened its session belongs to the engine, so a new controller on the same
+    /// creative is not ended by the serve's deadline (PC-BR-164). Forgotten on a user change, and
+    /// when surveys are withdrawn.
+    private var openedSurveyInstances = Set<String>()
     /// At most `maxHiddenPreparedForms` forms prepared while never opened.
     let hiddenFormGate = HiddenFormGate()
     /// The app is in the background, as far as this box has heard (UIKit platforms only).
@@ -205,6 +210,20 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         }
     }
 
+    /// Records that the page activated the survey of `formInstanceId`.
+    func markSurveyOpened(_ formInstanceId: String) {
+        lock.lock()
+        defer { lock.unlock() }
+        openedSurveyInstances.insert(formInstanceId)
+    }
+
+    /// Whether this SDK instance opened the survey of `formInstanceId` for the current user.
+    func surveyWasOpened(_ formInstanceId: String) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return openedSurveyInstances.contains(formInstanceId)
+    }
+
     /// The app switched or cleared its user: forms and lookups prepared for the old one end.
     func userDidChange() {
         lock.lock()
@@ -217,6 +236,9 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     /// that completes before the disposal runs is already discarded. Call with the lock held.
     private func advanceGenerationLocked(keepingSurveys: Bool = false) -> [LeadFormController] {
         currentGeneration += 1
+        if !keepingSurveys {
+            openedSurveyInstances.removeAll()
+        }
         let ending = keepingSurveys ? live.filter { !$0.isSurvey } : live
         live = keepingSurveys ? live.filter(\.isSurvey) : []
         return ending.compactMap(\.controller)
@@ -253,6 +275,9 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         lock.lock()
         let withdrawn = preferenceCollectorDeclared && !declared
         preferenceCollectorDeclared = declared
+        if withdrawn {
+            openedSurveyInstances.removeAll()
+        }
         let controllers = withdrawn ? live.compactMap(\.controller) : []
         lock.unlock()
         guard !controllers.isEmpty else { return }
