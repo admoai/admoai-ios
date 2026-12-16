@@ -132,7 +132,9 @@ struct SurveyReadmeListing {
         private weak var presenter: UIViewController?
         private var controller: LeadFormController?
         private var creative: Creative?
-        private var opened = false
+        private var surveyViews: [UIView] = []
+        private var opened = false                             // the survey is on screen
+        private var clicked = false                            // one click per ad, reopens included
 
         init(sdk: AdMoai, container: UIView, presenter: UIViewController) {
             self.sdk = sdk
@@ -150,37 +152,42 @@ struct SurveyReadmeListing {
             self.controller = controller
             self.creative = creative
             opened = false
+            clicked = false
             render(creative)
             sdk.fireImpression(tracking: creative.tracking)
             controller.prepare()                               // optional: warms the survey while the creative is on screen
             return true
         }
 
-        /// The viewer tapped the creative.
+        /// The viewer tapped the creative: opens the survey, or reopens it after a close.
         func tapped() {
-            guard let controller, let creative, !opened else { return }   // one click per survey
+            guard let controller, let creative, !opened else { return }   // one open at a time
             controller.open()                                  // first: it can end the survey at once
             switch controller.state {
             case .expired, .disposed, .failed(_, retryable: false):
-                close()                                        // no click for a survey that cannot open
+                end()                                          // no click for a survey that cannot open
                 return
             default:
                 break
             }
             opened = true
-            sdk.fireClick(tracking: creative.tracking)
+            if !clicked {                                      // reopening the same ad is not a new click
+                clicked = true
+                sdk.fireClick(tracking: creative.tracking)
+            }
             let form = controller.formView
             form.frame = container.bounds
             form.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-            container.addSubview(form)
-            let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+            let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.closeSurvey() })
             closeButton.frame = CGRect(x: container.bounds.width - 44, y: 0, width: 44, height: 44)
             closeButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
-            container.addSubview(closeButton)                  // inline: the survey draws no Close on its middle steps
+            surveyViews = [form, closeButton]                  // inline: the survey draws no Close on its middle steps
+            surveyViews.forEach { container.addSubview($0) }
             showLoading(true)
         }
 
         func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+            guard controller === self.controller else { return }   // a controller this ad already let go
             switch state {
             case .visible:
                 showLoading(false)
@@ -188,30 +195,49 @@ struct SurveyReadmeListing {
                 print("survey \(state.responseId ?? "")")      // the receipt; never fire an event for it
             case .failed(_, retryable: true):
                 if opened {                                    // before the tap, the next tap retries it
-                    showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.close() })
+                    showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.closeSurvey() })
                 }
             case .failed, .expired, .disposed:
-                close()
+                end()                                          // a reopen past the session ends here too
             default:
                 break
             }
         }
 
         func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-            close()                                            // closed halfway or unanswered: the same to your app
+            closeSurvey()                                      // closed halfway or unanswered: the same to your app
         }
 
         func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
             presenter?.present(SFSafariViewController(url: url), animated: true)   // .privacyPolicy or .websiteCta
         }
 
-        private func close() {
-            guard let controller else { return }
-            self.controller = nil
+        /// The viewer closed the survey. The creative stays, and its next tap reopens the survey with the
+        /// answers saved so far: a disposed controller never opens again, so a new one takes its place.
+        private func closeSurvey() {
+            guard let closing = controller, let creative else { return }
+            controller = nil
+            opened = false
+            closing.dispose()                                  // removes the form's view
+            surveyViews.forEach { $0.removeFromSuperview() }
+            surveyViews = []
+            guard let next = sdk.makeFormController(for: creative, presentation: .inline) else {
+                return end()                                   // surveys withdrawn, or the user changed
+            }
+            next.delegate = self
+            controller = next
+        }
+
+        /// The survey can no longer open: remove the ad.
+        private func end() {
+            guard creative != nil else { return }              // already ended
+            let ending = controller
+            controller = nil
             creative = nil
             opened = false
-            controller.dispose()                               // removes the form's view
-            container.subviews.forEach { $0.removeFromSuperview() }
+            ending?.dispose()
+            surveyViews.forEach { $0.removeFromSuperview() }
+            surveyViews = []
             hide()                                             // then request a new ad
         }
 

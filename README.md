@@ -2936,8 +2936,12 @@ While the form is on screen it goes back one stage with the answers kept, or, on
 on the confirmation, asks to close through `leadFormControllerDidRequestClose`. It returns `false`
 when the form is not on screen.
 
-After any close, hide the creative or request a new ad. A disposed controller never opens again, so
-a re-tap must not fire a click: drop the controller when you see `.disposed`.
+After any close of a Lead Generation form, **hide the creative or request a new ad**. Never open the
+same creative again: its form instance has ended. A survey is the exception: a survey that was opened
+can be reopened from the same loaded ad, see [Expiry and recovery](#expiry-and-recovery).
+
+A disposed controller never opens again, so a re-tap must not fire a click: drop the controller when
+you see `.disposed`.
 
 ### Step 8: the Website button and links
 
@@ -3203,8 +3207,8 @@ click), the retry offer, the close control, links, and expiry or a final failure
 
 **An app with surveys only** does not need the Quick start. This class is a whole inline survey on
 a standard Ad, with every step above: it shows the creative, prepares the survey, opens it on the
-tap, and hears every outcome. `render`, `showLoading`, `showRetryOffer` and `hide` stand for your
-own UI.
+tap, reopens it on the next tap after the viewer closed it, and hears every outcome. `render`,
+`showLoading`, `showRetryOffer` and `hide` stand for your own UI.
 
 ```swift
 @MainActor
@@ -3214,7 +3218,9 @@ final class SurveyAd: NSObject, LeadFormControllerDelegate {
     private weak var presenter: UIViewController?
     private var controller: LeadFormController?
     private var creative: Creative?
-    private var opened = false
+    private var surveyViews: [UIView] = []
+    private var opened = false                             // the survey is on screen
+    private var clicked = false                            // one click per ad, reopens included
 
     init(sdk: AdMoai, container: UIView, presenter: UIViewController) {
         self.sdk = sdk
@@ -3232,37 +3238,42 @@ final class SurveyAd: NSObject, LeadFormControllerDelegate {
         self.controller = controller
         self.creative = creative
         opened = false
+        clicked = false
         render(creative)
         sdk.fireImpression(tracking: creative.tracking)
         controller.prepare()                               // optional: warms the survey while the creative is on screen
         return true
     }
 
-    /// The viewer tapped the creative.
+    /// The viewer tapped the creative: opens the survey, or reopens it after a close.
     func tapped() {
-        guard let controller, let creative, !opened else { return }   // one click per survey
+        guard let controller, let creative, !opened else { return }   // one open at a time
         controller.open()                                  // first: it can end the survey at once
         switch controller.state {
         case .expired, .disposed, .failed(_, retryable: false):
-            close()                                        // no click for a survey that cannot open
+            end()                                          // no click for a survey that cannot open
             return
         default:
             break
         }
         opened = true
-        sdk.fireClick(tracking: creative.tracking)
+        if !clicked {                                      // reopening the same ad is not a new click
+            clicked = true
+            sdk.fireClick(tracking: creative.tracking)
+        }
         let form = controller.formView
         form.frame = container.bounds
         form.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        container.addSubview(form)
-        let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+        let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.closeSurvey() })
         closeButton.frame = CGRect(x: container.bounds.width - 44, y: 0, width: 44, height: 44)
         closeButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
-        container.addSubview(closeButton)                  // inline: the survey draws no Close on its middle steps
+        surveyViews = [form, closeButton]                  // inline: the survey draws no Close on its middle steps
+        surveyViews.forEach { container.addSubview($0) }
         showLoading(true)
     }
 
     func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+        guard controller === self.controller else { return }   // a controller this ad already let go
         switch state {
         case .visible:
             showLoading(false)
@@ -3270,30 +3281,49 @@ final class SurveyAd: NSObject, LeadFormControllerDelegate {
             print("survey \(state.responseId ?? "")")      // the receipt; never fire an event for it
         case .failed(_, retryable: true):
             if opened {                                    // before the tap, the next tap retries it
-                showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.close() })
+                showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.closeSurvey() })
             }
         case .failed, .expired, .disposed:
-            close()
+            end()                                          // a reopen past the session ends here too
         default:
             break
         }
     }
 
     func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
-        close()                                            // closed halfway or unanswered: the same to your app
+        closeSurvey()                                      // closed halfway or unanswered: the same to your app
     }
 
     func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
         presenter?.present(SFSafariViewController(url: url), animated: true)   // .privacyPolicy or .websiteCta
     }
 
-    private func close() {
-        guard let controller else { return }
-        self.controller = nil
+    /// The viewer closed the survey. The creative stays, and its next tap reopens the survey with the
+    /// answers saved so far: a disposed controller never opens again, so a new one takes its place.
+    private func closeSurvey() {
+        guard let closing = controller, let creative else { return }
+        controller = nil
+        opened = false
+        closing.dispose()                                  // removes the form's view
+        surveyViews.forEach { $0.removeFromSuperview() }
+        surveyViews = []
+        guard let next = sdk.makeFormController(for: creative, presentation: .inline) else {
+            return end()                                   // surveys withdrawn, or the user changed
+        }
+        next.delegate = self
+        controller = next
+    }
+
+    /// The survey can no longer open: remove the ad.
+    private func end() {
+        guard creative != nil else { return }              // already ended
+        let ending = controller
+        controller = nil
         creative = nil
         opened = false
-        controller.dispose()                               // removes the form's view
-        container.subviews.forEach { $0.removeFromSuperview() }
+        ending?.dispose()
+        surveyViews.forEach { $0.removeFromSuperview() }
+        surveyViews = []
         hide()                                             // then request a new ad
     }
 
@@ -3324,7 +3354,12 @@ never adds the step to it. Never fire a survey's events yourself.
 - **The page answered any other HTTP 4xx** (such as 404) before the survey opened: `.failed(errorCode: "form_not_available", retryable: false)`. Dispose the controller and stop showing the creative; retrying cannot help.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `.submitted` when the response was accepted.
 - **The web content stopped** after the survey opened: `.failed(errorCode: "renderer_gone", retryable: false)`. Close it and remove the ad.
-- **Answers are saved step by step** by the survey page, never by your app. A survey the viewer closes halfway does not reopen from the same creative: request a new ad. Your app is not told whether the viewer answered any step: a close looks the same either way, and a partial response is the advertiser's, in their reporting.
+- **Answers are saved step by step** by the survey page, never by your app. Your app is not told whether the viewer answered any step: a close looks the same either way, and a partial response is the advertiser's, in their reporting.
+- **Reopening the same ad.**
+  - A served survey ad can be opened for the first time within 15 minutes of being served.
+  - Once opened, reopening the same loaded ad restores that session's saved answers while the session is valid: 60 minutes from the first open. Reopen it with a new controller from `makeFormController(for:presentation:)` for the same creative, as the controller you disposed cannot open again.
+  - A newly loaded ad starts blank. The earlier answers stay with the advertiser as a partial response.
+  - After the survey was completed, tapping the same ad shows the completed outcome, never a second response.
 
 ### Journey surveys
 
