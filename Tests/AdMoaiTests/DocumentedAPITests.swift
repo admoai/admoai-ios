@@ -113,6 +113,10 @@ struct DocumentedAPITests {
         sdk.fireCustomEvent(tracking: creative.tracking, key: "companionOpened")
         sdk.fireCustom(tracking: creative.tracking, key: "companionOpened")
         sdk.fireCompletion(tracking: creative.tracking, key: "journey_complete")
+        // README "Available Methods" and "Worked example 1": the key is read from the response.
+        if let completion = creative.tracking.completions?.first {
+            sdk.fireCompletion(tracking: creative.tracking, key: completion.key)
+        }
         sdk.fireTracking(url: "https://api.admoai.com/v1/tracking?e=abc")
 
         // README "Third-party Event Trackers (automatic)" + response tree: the documented

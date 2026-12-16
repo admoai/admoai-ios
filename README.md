@@ -714,8 +714,9 @@ final class AdSession {
 
         if let creative = creative {
             sdk.fireImpression(tracking: creative.tracking)
-            if creative.hasCompletionUrl, tripFinished {
-                sdk.fireCompletion(tracking: creative.tracking, key: "journey_complete")
+            // The key comes from the response, never from your code (see Completion).
+            if let completion = creative.tracking.completions?.first, tripFinished {
+                sdk.fireCompletion(tracking: creative.tracking, key: completion.key)
             }
         }
         return creative
@@ -1006,7 +1007,9 @@ sdk.trackSlideChange(to: slide, by: .user)           // .automatic when your tim
 sdk.trackSlideClick(slide, in: creative)
 
 // Journey completion (custom_event completion deals only — see Journey Ads)
-sdk.fireCompletion(tracking: trackingInfo, key: "journey_complete")
+if let completion = trackingInfo.completions?.first {          // the key comes from the response, never hard-coded
+    sdk.fireCompletion(tracking: trackingInfo, key: completion.key)
+}
 
 // Escape hatch: fire a server-provided URL directly, when you already hold the string
 sdk.fireTracking(url: someServerProvidedUrl)
@@ -2985,16 +2988,30 @@ never show the code to the viewer. Log it to understand what happened.
   fail retryably. The 15 minutes of the form's life are not paused.
 - A retry of a form the viewer never opened may wait for a free background slot (Step 3); the state
   stays `.failed` until it starts. A tap retries it at once.
-- The SDK logs a warning through your `SDKConfig` logger when it refuses to create a form
-  ("Lead form not created"), misses a handshake deadline ("Lead form page missed the ... deadline"),
-  or has no delegate for a link.
+- The SDK logs a warning through your `SDKConfig` logger when the creative's form id is malformed
+  ("Lead form not created", or "Form not created" from `makeFormController`), when the page misses a
+  handshake deadline ("Lead form page missed the ... deadline"), or when it has no delegate for a link.
+- **Nothing is logged** when `makeLeadFormController` or `makeFormController` returns `nil` because
+  the form's type was not declared or the device cannot host the form. Check the declaration
+  (`interactiveExperiencesEnabled`, `preferenceCollectorEnabled`) when a controller is `nil`.
 
 ### Journey Lead Forms
 
-A Journey screen can be a Lead Generation creative. Its creative carries the same
-`interactiveExperience`, and you handle it with the same steps as any Lead Generation ad. Form events never complete a
-Journey. Keep your Journey integration as it is (the same `sessionId`, the same beacons): sending
-the form is not the Journey's completion event.
+A Journey Takeover can have Lead Generation screens. Such a screen is served as a creative with the
+same `formExperience` descriptor and is handled exactly like any Lead Generation creative, with the
+same controller, steps, states and tracking. Keep your Journey integration as it is
+([Journey Ads](#journey-ads)): the same `sessionId`, the same Journey beacons.
+
+- **A Journey with Lead Generation screens is served only to an app that declares support.** Without
+  the opt-in, or on a device that cannot host the form, that Journey is never started.
+- **Same session, every request.** Declare support on every request of the session, with the same `sessionId`.
+- **Form events never complete a Journey.** Sending the form is not the Journey's completion event.
+- A request at a Lead Generation stage that does not declare support gets no Lead Generation
+  screen. The Journey keeps its place and resumes there on a later request that does.
+- **The screen's own tracking.** Fire its impression and click like any other Journey screen; the
+  form's own events are the SDK's (see [Request to tracking](#request-to-tracking)).
+- Journey Lead Forms are not served in a playground yet.
+- A Journey screen can also be a survey: see [Journey surveys](#journey-surveys).
 
 ### Platform notes
 
@@ -3148,6 +3165,7 @@ these differences:
 - **Completion.** `LeadFormState.submitted` carries the survey's receipt, and `state.responseId` reads it (`response_…`). It is the same value as `leadId`; prefer `responseId` for surveys.
 - **The Website button** is offered only when the advertiser turned it on in the survey's confirmation, and only on the confirmation after completion. It counts as in Lead Generation step 8.
 - **Visibility.** As for Lead Generation on iOS: the SDK sees the form's view on screen, so there is no `setVisible`.
+- **Names.** The `LeadForm…` names drive every form type, a survey included: `LeadFormController`, `LeadFormState`, `LeadFormControllerDelegate`, `LeadFormPresentation`, `LeadFormLinkPurpose`, and `disposeAllLeadForms()`, which closes surveys too. There is no separate survey type to learn.
 
 The Lead Generation Quick start's `LeadFormHost` opens surveys unchanged once Step 1 declared them.
 Add ONE branch at the top of its `loadAd`, before `switch creative.interactiveExperience`: a
@@ -3183,6 +3201,107 @@ Everything else is the Quick start's and applies unchanged: the tap order (`open
 click), the retry offer, the close control, links, and expiry or a final failure ending in
 `dispose()`.
 
+**An app with surveys only** does not need the Quick start. This class is a whole inline survey on
+a standard Ad, with every step above: it shows the creative, prepares the survey, opens it on the
+tap, and hears every outcome. `render`, `showLoading`, `showRetryOffer` and `hide` stand for your
+own UI.
+
+```swift
+@MainActor
+final class SurveyAd: NSObject, LeadFormControllerDelegate {
+    private let sdk: AdMoai
+    private let container: UIView
+    private weak var presenter: UIViewController?
+    private var controller: LeadFormController?
+    private var creative: Creative?
+    private var opened = false
+
+    init(sdk: AdMoai, container: UIView, presenter: UIViewController) {
+        self.sdk = sdk
+        self.container = container
+        self.presenter = presenter
+    }
+
+    /// Shows `creative` and returns true, or returns false: then do not show it.
+    func show(_ creative: Creative) -> Bool {
+        guard creative.formExperience?.type == .preferenceCollector,
+              let controller = sdk.makeFormController(for: creative, presentation: .inline) else {
+            return false                                   // not a survey, not declared, or no secure form view
+        }
+        controller.delegate = self
+        self.controller = controller
+        self.creative = creative
+        render(creative)
+        sdk.fireImpression(tracking: creative.tracking)
+        controller.prepare()                               // optional: warms the survey while the creative is on screen
+        return true
+    }
+
+    /// The viewer tapped the creative.
+    func tapped() {
+        guard let controller, let creative else { return }
+        controller.open()                                  // first: it can end the survey at once
+        switch controller.state {
+        case .expired, .disposed, .failed(_, retryable: false):
+            close()                                        // no click for a survey that cannot open
+            return
+        default:
+            break
+        }
+        opened = true
+        sdk.fireClick(tracking: creative.tracking)
+        let form = controller.formView
+        form.frame = container.bounds
+        form.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        container.addSubview(form)
+        let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+        closeButton.frame = CGRect(x: container.bounds.width - 44, y: 0, width: 44, height: 44)
+        closeButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
+        container.addSubview(closeButton)                  // inline: the survey draws no Close on its middle steps
+        showLoading(true)
+    }
+
+    func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+        switch state {
+        case .visible:
+            showLoading(false)
+        case .submitted:
+            print("survey \(state.responseId ?? "")")      // the receipt; never fire an event for it
+        case .failed(_, retryable: true):
+            if opened {                                    // before the tap, the next tap retries it
+                showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.close() })
+            }
+        case .failed, .expired, .disposed:
+            close()
+        default:
+            break
+        }
+    }
+
+    func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
+        close()                                            // closed halfway or unanswered: the same to your app
+    }
+
+    func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
+        presenter?.present(SFSafariViewController(url: url), animated: true)   // .privacyPolicy or .websiteCta
+    }
+
+    private func close() {
+        guard let controller else { return }
+        self.controller = nil
+        creative = nil
+        controller.dispose()                               // removes the form's view
+        container.subviews.forEach { $0.removeFromSuperview() }
+        hide()                                             // then request a new ad
+    }
+
+    private func render(_ creative: Creative) {}          // your creative UI
+    private func showLoading(_ visible: Bool) {}           // your loading UI, over the form's view
+    private func showRetryOffer(retry: @escaping () -> Void, close: @escaping () -> Void) {}
+    private func hide() {}                                 // remove the ad from your screen
+}
+```
+
 ### What the SDK reports
 
 | Event | Who fires it | When |
@@ -3204,6 +3323,7 @@ never adds the step to it. Never fire a survey's events yourself.
 - **A submission whose answer was lost**: the survey page asks the form service and shows the result; your app only sees `.submitted` when the response was accepted.
 - **The web content stopped** after the survey opened: `.failed(errorCode: "renderer_gone", retryable: false)`. Close it and remove the ad.
 - **Answers are saved step by step** by the survey page, never by your app. A survey the viewer closes halfway does not reopen from the same creative: request a new ad.
+- **Your app is not told whether the viewer answered before closing.** `leadFormControllerDidRequestClose` and `.disposed` are the same for a survey closed halfway and one closed unanswered. Admoai records a partial response by itself; treat every close the same: dispose and request a new ad.
 
 ### For AI coding agents
 

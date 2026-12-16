@@ -18,6 +18,8 @@ import Testing
 //   `ReadmeListingTests` compares them with the README, so the two cannot drift.
 // Scenario: The two UIKit listings (the survey branch of the Quick start's `loadAd`, and the `.submitted` case)
 //   compile inside a test-only scaffold standing for the Quick start's `LeadFormHost`, only where UIKit exists.
+// Scenario: The standalone survey-only listing (`SurveyAd`) compiles as in the README, only where UIKit and
+//   SafariServices exist.
 struct SurveyReadmeListing {
     // SURVEY-README-BEGIN
     // swiftformat:disable all
@@ -116,6 +118,107 @@ struct SurveyReadmeListing {
             purpose: LeadFormLinkPurpose
         ) {}
     }
+#endif
+
+#if canImport(UIKit) && canImport(SafariServices)
+    // The standalone survey-only listing of README "Step 3: the controller".
+    // SURVEY-README-BEGIN
+    // swiftformat:disable all
+    @MainActor
+    final class SurveyAd: NSObject, LeadFormControllerDelegate {
+        private let sdk: AdMoai
+        private let container: UIView
+        private weak var presenter: UIViewController?
+        private var controller: LeadFormController?
+        private var creative: Creative?
+        private var opened = false
+
+        init(sdk: AdMoai, container: UIView, presenter: UIViewController) {
+            self.sdk = sdk
+            self.container = container
+            self.presenter = presenter
+        }
+
+        /// Shows `creative` and returns true, or returns false: then do not show it.
+        func show(_ creative: Creative) -> Bool {
+            guard creative.formExperience?.type == .preferenceCollector,
+                  let controller = sdk.makeFormController(for: creative, presentation: .inline) else {
+                return false                                   // not a survey, not declared, or no secure form view
+            }
+            controller.delegate = self
+            self.controller = controller
+            self.creative = creative
+            render(creative)
+            sdk.fireImpression(tracking: creative.tracking)
+            controller.prepare()                               // optional: warms the survey while the creative is on screen
+            return true
+        }
+
+        /// The viewer tapped the creative.
+        func tapped() {
+            guard let controller, let creative else { return }
+            controller.open()                                  // first: it can end the survey at once
+            switch controller.state {
+            case .expired, .disposed, .failed(_, retryable: false):
+                close()                                        // no click for a survey that cannot open
+                return
+            default:
+                break
+            }
+            opened = true
+            sdk.fireClick(tracking: creative.tracking)
+            let form = controller.formView
+            form.frame = container.bounds
+            form.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            container.addSubview(form)
+            let closeButton = UIButton(type: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+            closeButton.frame = CGRect(x: container.bounds.width - 44, y: 0, width: 44, height: 44)
+            closeButton.autoresizingMask = [.flexibleLeftMargin, .flexibleBottomMargin]
+            container.addSubview(closeButton)                  // inline: the survey draws no Close on its middle steps
+            showLoading(true)
+        }
+
+        func leadFormController(_ controller: LeadFormController, didChange state: LeadFormState) {
+            switch state {
+            case .visible:
+                showLoading(false)
+            case .submitted:
+                print("survey \(state.responseId ?? "")")      // the receipt; never fire an event for it
+            case .failed(_, retryable: true):
+                if opened {                                    // before the tap, the next tap retries it
+                    showRetryOffer(retry: { controller.retry() }, close: { [weak self] in self?.close() })
+                }
+            case .failed, .expired, .disposed:
+                close()
+            default:
+                break
+            }
+        }
+
+        func leadFormControllerDidRequestClose(_ controller: LeadFormController) {
+            close()                                            // closed halfway or unanswered: the same to your app
+        }
+
+        func leadFormController(_ controller: LeadFormController, openExternalURL url: URL, purpose: LeadFormLinkPurpose) {
+            presenter?.present(SFSafariViewController(url: url), animated: true)   // .privacyPolicy or .websiteCta
+        }
+
+        private func close() {
+            guard let controller else { return }
+            self.controller = nil
+            creative = nil
+            controller.dispose()                               // removes the form's view
+            container.subviews.forEach { $0.removeFromSuperview() }
+            hide()                                             // then request a new ad
+        }
+
+        private func render(_ creative: Creative) {}          // your creative UI
+        private func showLoading(_ visible: Bool) {}           // your loading UI, over the form's view
+        private func showRetryOffer(retry: @escaping () -> Void, close: @escaping () -> Void) {}
+        private func hide() {}                                 // remove the ad from your screen
+    }
+    // swiftformat:enable all
+    // SURVEY-README-END
 #endif
 
 struct SurveyReadmeTests {
