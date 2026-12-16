@@ -149,6 +149,7 @@ struct SurveyReadmeListing {
             controller.delegate = self
             self.controller = controller
             self.creative = creative
+            opened = false
             render(creative)
             sdk.fireImpression(tracking: creative.tracking)
             controller.prepare()                               // optional: warms the survey while the creative is on screen
@@ -157,7 +158,7 @@ struct SurveyReadmeListing {
 
         /// The viewer tapped the creative.
         func tapped() {
-            guard let controller, let creative else { return }
+            guard let controller, let creative, !opened else { return }   // one click per survey
             controller.open()                                  // first: it can end the survey at once
             switch controller.state {
             case .expired, .disposed, .failed(_, retryable: false):
@@ -208,6 +209,7 @@ struct SurveyReadmeListing {
             guard let controller else { return }
             self.controller = nil
             creative = nil
+            opened = false
             controller.dispose()                               // removes the form's view
             container.subviews.forEach { $0.removeFromSuperview() }
             hide()                                             // then request a new ad
