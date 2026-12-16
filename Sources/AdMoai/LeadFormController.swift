@@ -937,7 +937,7 @@ public final class LeadFormController {
             tracking.activated(events: events)
             stepEvents?.activatedAgain()
             cancelExpiry()
-            optIn.markSurveyOpened(experience.formInstanceId)
+            optIn.markSurveyOpened(experience.formInstanceId, generation: generation)
             // A survey asks the app for no values: no prefill is exchanged and it is ready at once.
             set(.readyToShow)
             if surfaceVisible {

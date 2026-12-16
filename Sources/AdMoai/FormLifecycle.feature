@@ -134,6 +134,16 @@ Feature: A survey reports each step once, expires before a dead tap, and recover
     When the signed-in user changes and the app makes a new controller for the same creative after the serve deadline
     Then the controller is expired and loads nothing
 
+  Scenario: An activation after a user change does not mark the survey opened
+    Given a tapped survey whose page has not activated it yet
+    When the signed-in user changes and the page then reports the survey activated, before its disposal runs
+    Then a new controller for the same creative after the serve deadline is expired and loads nothing
+
+  Scenario: An activation after surveys were withdrawn does not mark the survey opened
+    Given a tapped survey whose page has not activated it yet
+    When surveys are withdrawn and the page then reports the survey activated, before its disposal runs
+    Then a new controller for the same creative after the serve deadline, surveys declared again, is expired and loads nothing
+
   Scenario: A reopened survey ends only when the page reports the engine's expiry
     Given a new controller on an opened survey, 75 minutes after the serve
     When the page prepares, the viewer taps, and the page reports prepare_failed with expired

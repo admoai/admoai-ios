@@ -574,6 +574,35 @@ struct FormLifecycleTests {
         #expect(again.transport.loads.isEmpty)
     }
 
+    // Scenario: An activation after a user change does not mark the survey opened
+    @Test func anActivationAfterAUserChangeDoesNotMarkTheSurveyOpened() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.open()
+        box.userDidChange() // the disposal is queued, not yet run
+        first.activated()
+
+        let again = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(20))
+        again.controller.open()
+        #expect(again.controller.state == .expired)
+        #expect(again.transport.loads.isEmpty)
+    }
+
+    // Scenario: An activation after surveys were withdrawn does not mark the survey opened
+    @Test func anActivationAfterSurveysWereWithdrawnDoesNotMarkTheSurveyOpened() {
+        let box = Self.declaredBox()
+        let first = Harness(.preferenceCollector, optIn: box)
+        first.open()
+        box.setPreferenceCollector(false) // the disposal is queued, not yet run
+        first.activated()
+        box.setPreferenceCollector(true)
+
+        let again = Harness(.preferenceCollector, optIn: box, deadlineInMs: Self.servedMinutesAgo(20))
+        again.controller.open()
+        #expect(again.controller.state == .expired)
+        #expect(again.transport.loads.isEmpty)
+    }
+
     // Scenario: A reopened survey ends only when the page reports the engine's expiry
     @Test func aReopenedSurveyEndsOnlyWhenThePageReportsTheEnginesExpiry() {
         let box = Self.declaredBox()

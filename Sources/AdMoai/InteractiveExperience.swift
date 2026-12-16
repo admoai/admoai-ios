@@ -210,10 +210,13 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         }
     }
 
-    /// Records that the page activated the survey of `formInstanceId`.
-    func markSurveyOpened(_ formInstanceId: String) {
+    /// Records that the page activated the survey of `formInstanceId`, for a controller created in
+    /// `generation`. An activation that arrives after a user change or a withdrawal of surveys,
+    /// before the queued disposal ends its controller, records nothing: the reset stays a reset.
+    func markSurveyOpened(_ formInstanceId: String, generation: Int) {
         lock.lock()
         defer { lock.unlock() }
+        guard generation == currentGeneration, preferenceCollectorDeclared else { return }
         openedSurveyInstances.insert(formInstanceId)
     }
 
