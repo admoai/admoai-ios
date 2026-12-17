@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.13.1](https://github.com/admoai/admoai-ios/compare/v1.13.0...v1.13.1) (2026-12-17)
+
+
+### Fixed
+
+* **forms:** an opened survey reopens with a new controller after the serve's deadline ([#153](https://github.com/admoai/admoai-ios/issues/153)) ([9f3cf52](https://github.com/admoai/admoai-ios/commit/9f3cf526f8685cfc3620f920f0886700d1fa101d))
+
+
+### Documentation
+
+* **readme:** journey surveys, and journey form screens route on formExperience ([#151](https://github.com/admoai/admoai-ios/issues/151)) ([0760dcc](https://github.com/admoai/admoai-ios/commit/0760dcc2323bc6270a167891ef82b2699e72b38f))
+
 ## [1.13.0](https://github.com/admoai/admoai-ios/compare/v1.12.0...v1.13.0) (2026-12-12)
 
 
