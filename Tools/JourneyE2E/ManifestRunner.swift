@@ -314,13 +314,15 @@ private func runManifestScenario(
         if entry.request.interactiveExperience != nil {
             driver.sdk.disableInteractiveExperiences()
             driver.sdk.disablePreferenceCollector()
+            driver.sdk.disableSaveToWallet()
             driver.sdk.assumeSecureFormViewForTesting(previousSecureFormView)
         }
     }
     // `supported: false` is an app that never opted in: it declares nothing, so the runner does
     // not call the opt-in at all.
     // Each declared type goes through its own API: lead forms through the opt-in with a provider,
-    // surveys through `enablePreferenceCollector()`. No `supportedTypes` is lead forms only.
+    // surveys through `enablePreferenceCollector()`, wallet ads through `enableSaveToWallet()`. No
+    // `supportedTypes` is lead forms only.
     if let optIn = entry.request.interactiveExperience, optIn.supported {
         driver.sdk.assumeSecureFormViewForTesting(true)
         let types = Set(optIn.supportedTypes ?? ["lead_generation"])
@@ -332,6 +334,9 @@ private func runManifestScenario(
         }
         if types.contains("preference_collector") {
             driver.sdk.enablePreferenceCollector()
+        }
+        if types.contains("save_to_wallet") {
+            driver.sdk.enableSaveToWallet()
         }
     }
 

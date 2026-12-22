@@ -23,7 +23,7 @@ public enum ManifestRequestKeys {
     public static let interactiveExperience: Set<String> = ["supported", "availableAttributeKeys", "supportedTypes"]
 
     /// The `supportedTypes` values this runner declares through the SDK's per-type API.
-    public static let experienceTypes: Set<String> = ["lead_generation", "preference_collector"]
+    public static let experienceTypes: Set<String> = ["lead_generation", "preference_collector", "save_to_wallet"]
 
     /// Every value `request.device.category` may take (`DeviceCategory`'s raw values).
     public static let deviceCategories: Set<String> = ["phone", "tablet", "other"]

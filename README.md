@@ -30,6 +30,8 @@ The AdMoai iOS SDK is a lightweight wrapper around the Decision Engine API, enab
   Read [Lead Generation forms](#lead-generation-forms): the app never sees the answers
 - **Preference Collector surveys** – A native creative whose tap opens a short hosted survey inside your app.
   Read [Preference Collector surveys](#preference-collector-surveys): declare surveys first
+- **Save to Wallet** – A native creative whose tap leads to a pass for the viewer's phone wallet, with no
+  wallet code in your app. Read [Save to Wallet](#save-to-wallet): declare it first
 - **Rich Targeting** – Geo, location, and custom key-value targeting
 - **Format Filter** – Request native-only, video-only, or any format
 - **User Consent** – GDPR compliance with consent management
@@ -1180,7 +1182,7 @@ author-controlled. For a typed value read `creative.metadata?.skipOffsetSeconds`
 
 ## Admoai standard formats
 
-Admoai defines seven standard ad formats. Each has a fixed set of content keys and a fixed set of
+Admoai defines eight standard ad formats. Each has a fixed set of content keys and a fixed set of
 tracking events. The decision response tells your app what to show; your app draws it and reports
 what the user did. **The SDK draws none of them**: it decodes the response and gives you the
 tracking helpers.
@@ -1194,6 +1196,7 @@ tracking helpers.
 | Standard Video | `standard_video` | A video with a poster image and playback tracking. | [Standard Video](#standard-video) |
 | Sponsored Pin Locations | `sponsored_pin_location` | An advertiser's real places, shown as pins on your map. | [Sponsored Pin Locations](#sponsored-pin-locations) |
 | Lead Generation | `lead_generation` | An image, a headline, supporting text and a call to action; a tap opens Admoai's hosted form inside your app. | [Lead Generation forms](#lead-generation-forms) |
+| Save to Wallet | `save_to_wallet` | A native creative whose tap leads to a pass the viewer can keep in their phone's wallet. Served only after your app declares it. | [Save to Wallet](#save-to-wallet) |
 
 An operator can also create a template **based on** a standard and add fields of their own. See
 [Templates based on a standard](#templates-based-on-a-standard).
@@ -1230,6 +1233,7 @@ case "branded_assets":         renderBrandedAsset(creative)
 case "standard_video":         renderStandardVideo(creative)
 case "sponsored_pin_location": renderPins(creative)
 case "lead_generation":        renderLeadGeneration(creative) // see "Lead Generation forms"
+case "save_to_wallet":         renderSaveToWallet(creative)   // see "Save to Wallet"
 default:                       renderExistingWay(creative)   // absent, or a value this app does not know
 }
 ```
@@ -1305,6 +1309,7 @@ the ad is really on screen.
 | Standard Video | `fireImpression`, `fireVideoEvent`, `fireClick` | a skip event, `fireClick` without a destination |
 | Sponsored Pin Locations | see [Sponsored Pin Locations](#sponsored-pin-locations) | |
 | Lead Generation | `fireImpression`, `fireClick` (after `open()` passes the state check) | the form's own events: the SDK fires form open, form start and Website click; see [Request to tracking](#request-to-tracking) |
+| Save to Wallet | `fireImpression`, `fireClick` | anything about the pass itself: Admoai counts the saves |
 
 The SDK never fires anything on its own, except the form events of a
 [Lead Generation](#lead-generation-forms) ad (form open, form start, Website click), which it fires
@@ -2241,6 +2246,119 @@ struct StandardVideoView: View {
     }
 }
 ```
+
+---
+
+## Save to Wallet
+
+A Save to Wallet ad is an ordinary native creative whose tap leads to a pass, such as a voucher, that
+the viewer can keep in the wallet of their phone. The format key is `save_to_wallet`. It needs
+`apiVersion: "2025-11-01"`, and your app must declare that it shows these ads.
+
+**There is no wallet code in the SDK or in your app**: no wallet framework, entitlement or permission.
+Your app draws the creative and opens one link in the system browser. Admoai prepares the pass, and
+counts who saved it: your app reports nothing about it.
+
+### Step 1: declare it
+
+Call `sdk.enableSaveToWallet()` once, after you create your `AdMoai`.
+
+- Without the declaration, this app is never served a Save to Wallet ad; the placement's other ads
+  serve as usual. Updating the SDK alone never declares it.
+- `sdk.saveToWalletEnabled` reads it back, and `sdk.disableSaveToWallet()` withdraws it.
+- It is separate from the Lead Generation and survey declarations. Declare any of them, or all.
+- The request then lists `save_to_wallet` in `interactiveExperience.supportedTypes`.
+
+### Step 2: draw the creative
+
+| Key | Type | Always sent |
+|---|---|---|
+| `image` | image | Yes |
+| `destination_url` | url | Yes |
+| `logo` | image | No |
+| `headline` | text | No |
+| `supporting_text` | text | No |
+| `cta_text` | text | No |
+
+`creative.template?.style` is `default`. Hide any element whose key is absent.
+
+### Step 3: open the link in the system browser
+
+| Event | When | Call |
+|---|---|---|
+| Impression | The ad is on screen. | `sdk.fireImpression(tracking: creative.tracking)` |
+| Click | The user taps and the link opens. | `sdk.fireClick(tracking: creative.tracking)` |
+
+`destination_url` is a private link, made for this viewer and this response:
+
+- **Open it exactly as received, including the part after `#`.** Without that part no pass can be saved.
+- **Open it in the system browser** with `UIApplication.shared.open` (or SwiftUI's `openURL`), never in a
+  `WKWebView` or an `SFSafariViewController`.
+- **Only when the user taps.** Do not load, preview or check it beforehand.
+- **Do not log it, store it or send it anywhere**, and add nothing to it.
+- **It expires.** Show the creative of a recent response; do not keep one to show another day.
+
+```swift
+import AdMoai
+import SwiftUI
+
+/// Once, after you create your `AdMoai`.
+func declareSaveToWallet(_ sdk: AdMoai) {
+    sdk.enableSaveToWallet()
+}
+
+@available(iOS 15.0, *)
+struct SaveToWalletView: View {
+    let creative: Creative
+    let sdk: AdMoai
+    @State private var impressionSentFor: String?
+
+    private func value(_ key: String) -> String? {
+        creative.contents.getContent(key: key)?.value.description
+    }
+
+    var body: some View {
+        if let image = value("image"), let link = value("destination_url"), let url = URL(string: link) {
+            Button { open(url) } label: {
+                VStack(alignment: .leading, spacing: 8) {
+                    AsyncImage(url: URL(string: image)) { $0.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
+                        .frame(height: 220)
+                        .clipped()
+                    if let logo = value("logo") {                                    // hide when nil
+                        AsyncImage(url: URL(string: logo)) { $0.resizable().scaledToFit() } placeholder: { Color.clear }
+                            .frame(height: 24)
+                    }
+                    if let headline = value("headline") { Text(headline).font(.headline) }
+                    if let body = value("supporting_text") { Text(body).font(.subheadline) }
+                    if let cta = value("cta_text") { Text(cta).font(.callout).bold() }
+                }
+            }
+            .buttonStyle(.plain)
+            .onAppear(perform: reportImpression)                                     // your visibility callback
+            .onChange(of: creative.tracking.impressions?.first?.url) { _ in reportImpression() }   // a new ad in the same view
+        }
+    }
+
+    private func open(_ url: URL) {
+        UIApplication.shared.open(url) { opened in                                   // the system browser
+            if opened { sdk.fireClick(tracking: creative.tracking) }                 // only when it opened
+        }
+    }
+
+    private func reportImpression() {
+        let served = creative.tracking.impressions?.first?.url ?? ""                 // new with every response
+        guard impressionSentFor != served else { return }
+        impressionSentFor = served
+        sdk.fireImpression(tracking: creative.tracking)
+    }
+}
+```
+
+What the viewer sees after the tap: the browser opens a short Admoai page, and then the pass. If the
+pass is no longer available, that page says so. Your app does nothing in either case.
+
+In a [Journey](#journey-ads), this ad is a screen like any other: ask for the next one with the same
+`sessionId` when your activity moves on, whether or not the viewer saved the pass.
 
 ---
 

@@ -2,7 +2,7 @@ import Foundation
 
 // MARK: - Type
 
-/// The kind of form a creative opens.
+/// The kind of form a creative opens, and the experience types an app declares it can show.
 ///
 /// An open type, not an enum: a type added later is a new constant, never a new case, so a
 /// `switch` over it in app code keeps compiling. Compare with the constants; any other value is a
@@ -20,7 +20,11 @@ public struct FormExperienceType: RawRepresentable, Hashable, Sendable, Codable,
     /// A survey (Preference Collector).
     public static let preferenceCollector = FormExperienceType(rawValue: "preference_collector")
 
-    /// The types this SDK version can open.
+    /// A Save to Wallet ad. Declared by the app like the types above, but never a form: the ad is an
+    /// ordinary creative, and the app opens its `destination_url` in the system browser.
+    public static let saveToWallet = FormExperienceType(rawValue: "save_to_wallet")
+
+    /// The types of form this SDK version can open.
     static let known: Set<FormExperienceType> = [.leadGeneration, .preferenceCollector]
 
     public init(from decoder: Decoder) throws {
