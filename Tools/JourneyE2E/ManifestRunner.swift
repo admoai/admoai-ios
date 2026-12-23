@@ -24,8 +24,9 @@ import ManifestExpectations
 // MARK: Manifest model
 
 /// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
-/// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`.
-let supportedSchemaVersions: Set<Int> = [10, 11, 12]
+/// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`; 13 adds
+/// the declared type `save_to_wallet`.
+let supportedSchemaVersions: Set<Int> = [10, 11, 12, 13]
 
 struct Manifest: Decodable {
     let schemaVersion: Int
