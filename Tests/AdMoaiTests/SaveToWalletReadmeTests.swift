@@ -41,7 +41,7 @@ struct SaveToWalletView: View {
                     AsyncImage(url: URL(string: image)) { $0.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
                         .frame(height: 220)
                         .clipped()
-                    if let logo = value("logo") {                                    // hide when nil
+                    if let logo = value("brand_logo") {                              // hide when nil
                         AsyncImage(url: URL(string: logo)) { $0.resizable().scaledToFit() } placeholder: { Color.clear }
                             .frame(height: 24)
                     }
@@ -51,8 +51,8 @@ struct SaveToWalletView: View {
                 }
             }
             .buttonStyle(.plain)
-            .onAppear(perform: reportImpression)                                     // your visibility callback
-            .onChange(of: creative.tracking.impressions?.first?.url) { _ in reportImpression() }   // a new ad in the same view
+            .onAppear(perform: reportImpression)                                     // or your own visibility rule
+            .id(creative.tracking.impressions?.first?.url)                           // a new ad here appears anew
         }
     }
 

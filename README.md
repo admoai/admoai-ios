@@ -2275,7 +2275,7 @@ Call `sdk.enableSaveToWallet()` once, after you create your `AdMoai`.
 |---|---|---|
 | `image` | image | Yes |
 | `destination_url` | url | Yes |
-| `logo` | image | No |
+| `brand_logo` | image | No |
 | `headline` | text | No |
 | `supporting_text` | text | No |
 | `cta_text` | text | No |
@@ -2324,7 +2324,7 @@ struct SaveToWalletView: View {
                     AsyncImage(url: URL(string: image)) { $0.resizable().scaledToFill() } placeholder: { Color.gray.opacity(0.2) }
                         .frame(height: 220)
                         .clipped()
-                    if let logo = value("logo") {                                    // hide when nil
+                    if let logo = value("brand_logo") {                              // hide when nil
                         AsyncImage(url: URL(string: logo)) { $0.resizable().scaledToFit() } placeholder: { Color.clear }
                             .frame(height: 24)
                     }
@@ -2334,8 +2334,8 @@ struct SaveToWalletView: View {
                 }
             }
             .buttonStyle(.plain)
-            .onAppear(perform: reportImpression)                                     // your visibility callback
-            .onChange(of: creative.tracking.impressions?.first?.url) { _ in reportImpression() }   // a new ad in the same view
+            .onAppear(perform: reportImpression)                                     // or your own visibility rule
+            .id(creative.tracking.impressions?.first?.url)                           // a new ad here appears anew
         }
     }
 
@@ -2353,6 +2353,10 @@ struct SaveToWalletView: View {
     }
 }
 ```
+
+`onAppear` stands in for your own visibility rule: in a scrolling view it can run while the ad is still
+off screen. Keep the rule above `.id(...)`, so that it runs again when another ad takes this one's place.
+On iOS 14 replace `AsyncImage` with your image loader.
 
 What the viewer sees after the tap: the browser opens a short Admoai page, and then the pass. If the
 pass is no longer available, that page says so. Your app does nothing in either case.
