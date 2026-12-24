@@ -8,6 +8,13 @@ import Foundation
 // request model ignores keys it has no field for, and a scenario whose request was silently
 // trimmed would report green for a request it never sent.
 
+public enum ManifestSchemaVersions {
+    /// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
+    /// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`; 13 adds
+    /// the declared type `save_to_wallet`.
+    public static let supported: Set<Int> = [10, 11, 12, 13]
+}
+
 public enum ManifestRequestKeys {
     /// Every top-level key of `request` this runner executes.
     public static let request: Set<String> = [
@@ -23,7 +30,7 @@ public enum ManifestRequestKeys {
     public static let interactiveExperience: Set<String> = ["supported", "availableAttributeKeys", "supportedTypes"]
 
     /// The `supportedTypes` values this runner declares through the SDK's per-type API.
-    public static let experienceTypes: Set<String> = ["lead_generation", "preference_collector"]
+    public static let experienceTypes: Set<String> = ["lead_generation", "preference_collector", "save_to_wallet"]
 
     /// Every value `request.device.category` may take (`DeviceCategory`'s raw values).
     public static let deviceCategories: Set<String> = ["phone", "tablet", "other"]

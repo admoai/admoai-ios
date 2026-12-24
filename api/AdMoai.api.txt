@@ -37,10 +37,12 @@ AdMoai.createRequestBuilder()  method  func createRequestBuilder() -> DecisionRe
 AdMoai.deviceConfig  property  var deviceConfig: DeviceConfig { get }
 AdMoai.disableInteractiveExperiences()  method  func disableInteractiveExperiences()
 AdMoai.disablePreferenceCollector()  method  func disablePreferenceCollector()
+AdMoai.disableSaveToWallet()  method  func disableSaveToWallet()
 AdMoai.disposeAllLeadForms()  method  @MainActor func disposeAllLeadForms()
 AdMoai.enableDeviceCategoryCollection()  method  mutating func enableDeviceCategoryCollection()
 AdMoai.enableInteractiveExperiences(valueProvider:)  method  func enableInteractiveExperiences(valueProvider: any LeadFormValueProvider)
 AdMoai.enablePreferenceCollector()  method  func enablePreferenceCollector()
+AdMoai.enableSaveToWallet()  method  func enableSaveToWallet()
 AdMoai.fireAssetTap(tracking:)  method  func fireAssetTap(tracking: Tracking)
 AdMoai.fireClick(tracking:key:)  method  func fireClick(tracking: Tracking, key: String = "default")
 AdMoai.fireClose(tracking:)  method  func fireClose(tracking: Tracking)
@@ -60,6 +62,7 @@ AdMoai.preferenceCollectorEnabled  property  var preferenceCollectorEnabled: Boo
 AdMoai.requestAds(_:)  method  func requestAds(_ request: DecisionRequest) async throws -> APIResponse<DecisionResponse>
 AdMoai.resetAppConfig()  method  mutating func resetAppConfig()
 AdMoai.resetDeviceConfig()  method  mutating func resetDeviceConfig()
+AdMoai.saveToWalletEnabled  property  var saveToWalletEnabled: Bool { get }
 AdMoai.sessionId  property  var sessionId: String? { get }
 AdMoai.setAppConfig(name:version:buildNumber:identifier:language:)  method  mutating func setAppConfig(name: String? = nil, version: String? = nil, buildNumber: String? = nil, identifier: String? = nil, language: String? = nil)
 AdMoai.setDeviceCarrier(_:)  method  mutating func setDeviceCarrier(_ carrier: String?)
@@ -370,6 +373,7 @@ FormExperienceType.init(rawValue:)  init  init(rawValue: String)
 FormExperienceType.leadGeneration  static property  static let leadGeneration: FormExperienceType
 FormExperienceType.preferenceCollector  static property  static let preferenceCollector: FormExperienceType
 FormExperienceType.rawValue  property  let rawValue: String
+FormExperienceType.saveToWallet  static property  static let saveToWallet: FormExperienceType
 Format  enum  enum Format
 Format.init(rawValue:)  init  init?(rawValue: String)
 Format.native  case  case native

@@ -23,10 +23,6 @@ import ManifestExpectations
 
 // MARK: Manifest model
 
-/// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
-/// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`.
-let supportedSchemaVersions: Set<Int> = [10, 11, 12]
-
 struct Manifest: Decodable {
     let schemaVersion: Int
     let scenarios: [ManifestScenario]
@@ -186,10 +182,10 @@ func manifestGroup() async {
     // The live runner executes `scenarios` only. Version 2 added `fixtureScenarios` (offline,
     // golden decision-wire files): they run as unit tests, and a runner that read a newer
     // manifest as if it were version 1 would silently skip half of it.
-    guard supportedSchemaVersions.contains(manifest.schemaVersion) else {
+    guard ManifestSchemaVersions.supported.contains(manifest.schemaVersion) else {
         fatalError(
             "scenarios.json is schemaVersion \(manifest.schemaVersion); this runner knows schemaVersions "
-                + "\(supportedSchemaVersions.sorted()) and refuses any other; fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
+                + "\(ManifestSchemaVersions.supported.sorted()) and refuses any other; fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
         )
     }
 
@@ -314,13 +310,15 @@ private func runManifestScenario(
         if entry.request.interactiveExperience != nil {
             driver.sdk.disableInteractiveExperiences()
             driver.sdk.disablePreferenceCollector()
+            driver.sdk.disableSaveToWallet()
             driver.sdk.assumeSecureFormViewForTesting(previousSecureFormView)
         }
     }
     // `supported: false` is an app that never opted in: it declares nothing, so the runner does
     // not call the opt-in at all.
     // Each declared type goes through its own API: lead forms through the opt-in with a provider,
-    // surveys through `enablePreferenceCollector()`. No `supportedTypes` is lead forms only.
+    // surveys through `enablePreferenceCollector()`, wallet ads through `enableSaveToWallet()`. No
+    // `supportedTypes` is lead forms only.
     if let optIn = entry.request.interactiveExperience, optIn.supported {
         driver.sdk.assumeSecureFormViewForTesting(true)
         let types = Set(optIn.supportedTypes ?? ["lead_generation"])
@@ -332,6 +330,9 @@ private func runManifestScenario(
         }
         if types.contains("preference_collector") {
             driver.sdk.enablePreferenceCollector()
+        }
+        if types.contains("save_to_wallet") {
+            driver.sdk.enableSaveToWallet()
         }
     }
 

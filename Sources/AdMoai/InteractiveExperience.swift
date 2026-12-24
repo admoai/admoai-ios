@@ -62,6 +62,8 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     /// The app declared that it shows surveys (Preference Collector). Independent of `provider`,
     /// which is the Lead Generation opt-in.
     private var preferenceCollectorDeclared = false
+    /// The app declared that it shows Save to Wallet ads. No form, so no secure form view is needed.
+    private var saveToWalletDeclared = false
     private var supportsSecureFormView: Bool
     private var currentGeneration = 0
     private var live: [LiveController] = []
@@ -296,6 +298,20 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
         return preferenceCollectorDeclared && supportsSecureFormView
     }
 
+    /// The app declared Save to Wallet ads, on any platform.
+    var isSaveToWalletEnabled: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return saveToWalletDeclared
+        }
+        set {
+            lock.lock()
+            defer { lock.unlock() }
+            saveToWalletDeclared = newValue
+        }
+    }
+
     /// Whether a form of `type` may be opened here: the app declared that type and the platform
     /// has a secure form view. An unknown type is never openable.
     func isEnabled(for type: FormExperienceType) -> Bool {
@@ -309,39 +325,50 @@ internal final class InteractiveExperienceBox: @unchecked Sendable {
     /// The capability to declare on a request, or nil when nothing must be declared. Reads the
     /// provider's key names once; never asks for a value.
     ///
-    /// With surveys not declared the object is exactly the Lead Generation one it has always been,
-    /// with no `supportedTypes`, so an app that did not declare surveys sends what it sent before.
+    /// With only lead forms declared the object is exactly the Lead Generation one it has always been,
+    /// with no `supportedTypes`, so an app that declared nothing newer sends what it sent before. Once
+    /// the list is there it names every type, because the engine then reads nothing else.
     func capability() -> InteractiveExperienceCapability? {
         lock.lock()
         let lead = (supportsSecureFormView ? provider : nil)
         let surveys = supportsSecureFormView && preferenceCollectorDeclared
+        let wallet = saveToWalletDeclared
         lock.unlock()
-        guard lead != nil || surveys else { return nil }
+        var types: [FormExperienceType] = []
+        if lead != nil {
+            types.append(.leadGeneration)
+        }
+        if surveys {
+            types.append(.preferenceCollector)
+        }
+        if wallet {
+            types.append(.saveToWallet)
+        }
+        guard !types.isEmpty else { return nil }
         let keys = lead?.availableKeys ?? []
         return InteractiveExperienceCapability(
             supported: true,
             availableAttributeKeys: StandardAttributeKey.allCases.filter { keys.contains($0) },
-            supportedTypes: surveys
-                ? (lead == nil ? [] : [.leadGeneration]) + [.preferenceCollector]
-                : nil
+            supportedTypes: types == [.leadGeneration] ? nil : types
         )
     }
 }
 
 // MARK: - Request side
 
-/// The `interactiveExperience` request extension: the SDK can open an interactive experience, and
-/// which contact values (names only, never values) the app holds.
+/// The `interactiveExperience` request extension: the experiences beyond an ordinary ad that the app
+/// shows, and which contact values (names only, never values) it holds.
 public struct InteractiveExperienceCapability: Encodable, Equatable, Sendable {
     /// Always true when the extension is present.
     public let supported: Bool
     /// Deduplicated, in ``StandardAttributeKey`` declaration order. Empty when the app declared
-    /// surveys only: a survey asks the app for no values.
+    /// no lead forms: nothing else asks the app for values.
     public let availableAttributeKeys: [StandardAttributeKey]
-    /// The experience types the app opens, present only when the app declared surveys
-    /// (``AdMoai/enablePreferenceCollector()``): Lead Generation first when the app also opted in
-    /// to lead forms, then Preference Collector. `nil` (not sent) means lead forms only, the
-    /// meaning every app had before surveys existed.
+    /// The experience types the app shows, present only when the app declared surveys
+    /// (``AdMoai/enablePreferenceCollector()``) or Save to Wallet ads
+    /// (``AdMoai/enableSaveToWallet()``): Lead Generation first when the app also opted in to lead
+    /// forms, then Preference Collector, then Save to Wallet. `nil` (not sent) means lead forms
+    /// only, the meaning every app had before the list existed.
     public let supportedTypes: [FormExperienceType]?
 
     init(

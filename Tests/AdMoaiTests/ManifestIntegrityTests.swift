@@ -42,13 +42,16 @@ struct ManifestIntegrityTests {
     /// `slideTracking`; 6 the `request.device` key and list values for `request.custom[].value`;
     /// 7 `request.interactiveExperience`; 8 `expect.creative.interactiveExperience`; 9 the live `latencyPair`;
     /// 10 `request.interactiveExperience.supportedTypes`; 11 the type-only `interactiveExperience` expectation.
-    /// The live runner refuses any other version and FixtureScenariosTests interprets them, so
-    /// both are pinned here against the vendored copy.
+    /// The live runner refuses a version it does not declare, so a vendored copy it cannot execute fails here.
     @Test
     func testFixtureScenariosAreStructurallyValid() throws {
         let data = try Data(contentsOf: manifestURL())
         let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        #expect(root["schemaVersion"] as? Int == 11, "this SDK vendors a schemaVersion 11 manifest")
+        let schemaVersion = try #require(root["schemaVersion"] as? Int)
+        #expect(
+            ManifestSchemaVersions.supported.contains(schemaVersion),
+            "the runner executes \(ManifestSchemaVersions.supported.sorted()); teach it the new version before vendoring it"
+        )
 
         let fixtureScenarios = try #require(root["fixtureScenarios"] as? [[String: Any]])
         #expect(!fixtureScenarios.isEmpty, "the manifest declares fixture scenarios")
