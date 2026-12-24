@@ -23,11 +23,6 @@ import ManifestExpectations
 
 // MARK: Manifest model
 
-/// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
-/// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`; 13 adds
-/// the declared type `save_to_wallet`.
-let supportedSchemaVersions: Set<Int> = [10, 11, 12, 13]
-
 struct Manifest: Decodable {
     let schemaVersion: Int
     let scenarios: [ManifestScenario]
@@ -187,10 +182,10 @@ func manifestGroup() async {
     // The live runner executes `scenarios` only. Version 2 added `fixtureScenarios` (offline,
     // golden decision-wire files): they run as unit tests, and a runner that read a newer
     // manifest as if it were version 1 would silently skip half of it.
-    guard supportedSchemaVersions.contains(manifest.schemaVersion) else {
+    guard ManifestSchemaVersions.supported.contains(manifest.schemaVersion) else {
         fatalError(
             "scenarios.json is schemaVersion \(manifest.schemaVersion); this runner knows schemaVersions "
-                + "\(supportedSchemaVersions.sorted()) and refuses any other; fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
+                + "\(ManifestSchemaVersions.supported.sorted()) and refuses any other; fixtureScenarios and their slideTracking run as unit tests in FixtureScenariosTests"
         )
     }
 
