@@ -60,7 +60,7 @@ Add the following dependency to your `Package.swift`:
 <!-- x-release-please-start-version -->
 ```swift
 dependencies: [
-    .package(url: "https://github.com/admoai/admoai-ios.git", from: "1.13.1")
+    .package(url: "https://github.com/admoai/admoai-ios.git", from: "1.14.0")
 ]
 ```
 <!-- x-release-please-end-version -->
