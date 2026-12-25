@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.14.0](https://github.com/admoai/admoai-ios/compare/v1.13.1...v1.14.0) (2026-12-25)
+
+
+### Added
+
+* **save-to-wallet-ads:** an app declares that it shows Save to Wallet ads ([#158](https://github.com/admoai/admoai-ios/issues/158)) ([6d70602](https://github.com/admoai/admoai-ios/commit/6d706026546429cac09d84e5d2a7992ac9ac0ab5))
+
 ## [1.13.1](https://github.com/admoai/admoai-ios/compare/v1.13.0...v1.13.1) (2026-12-17)
 
 
