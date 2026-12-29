@@ -11,6 +11,12 @@ enum LeadFormPrefill {
 
     static let systemUptime: Uptime = { DispatchTime.now().uptimeNanoseconds }
 
+    /// Waits the given nanoseconds before the deadline ends the lookup. Injectable so a test can end
+    /// the wait when it chooses instead of racing a real timer.
+    typealias Sleep = @Sendable (UInt64) async -> Void
+
+    static let systemSleep: Sleep = { try? await Task.sleep(nanoseconds: $0) }
+
     /// Looks every key up concurrently and returns what arrived before `timeoutMs` elapsed, after
     /// ``sanitize(_:for:)``. A value that arrives later is discarded. Returns early when every key
     /// has answered.
@@ -24,7 +30,8 @@ enum LeadFormPrefill {
         keys: Set<StandardAttributeKey>,
         provider: LeadFormValueProvider,
         timeoutMs: Int = LeadFormBridge.Limits.prefillLookupTimeoutMs,
-        uptime: @escaping Uptime = LeadFormPrefill.systemUptime
+        uptime: @escaping Uptime = LeadFormPrefill.systemUptime,
+        sleep: @escaping Sleep = LeadFormPrefill.systemSleep
     ) async -> [StandardAttributeKey: String] {
         guard !keys.isEmpty else { return [:] }
         let deadline = uptime() &+ UInt64(max(timeoutMs, 0)) &* 1_000_000
@@ -39,7 +46,7 @@ enum LeadFormPrefill {
             }
             let timeout = Task {
                 let now = uptime()
-                try? await Task.sleep(nanoseconds: deadline > now ? deadline - now : 0)
+                await sleep(deadline > now ? deadline - now : 0)
                 collector.finish()
             }
             collector.onFinish {
