@@ -67,12 +67,23 @@ struct LeadFormPrefillTests {
 
     // Scenario 3
     @Test func aLateValueIsDiscarded() async {
-        // Wide margins: the deadline is real time, and a slow CI host must still see the fast value in
-        // time; the late one lands well after it, while the test is still watching.
-        let provider = Provider([.email: "a@b.co", .phone: "+34123"], delaysMs: [.phone: 1500])
-        let result = await LeadFormPrefill.lookup(keys: [.email, .phone], provider: provider, timeoutMs: 500)
-        #expect(result == [.email: "a@b.co"])
-        try? await Task.sleep(nanoseconds: 1_200_000_000)
+        // Time is the test's: a manual clock and a manual timer, so a slow host cannot make the fast
+        // value miss the deadline.
+        let clock = FakeUptime()
+        let timer = ManualSleep()
+        let provider = GatedProvider()
+        let lookup = Task {
+            await LeadFormPrefill.lookup(
+                keys: [.email, .phone], provider: provider, timeoutMs: 500,
+                uptime: { clock.read() }, sleep: { await timer.sleep($0) }
+            )
+        }
+        await waitUntilEmailIsRecorded(clock: clock, timer: timer, provider: provider)
+        // The deadline passes and its timer ends the wait; then phone answers, late.
+        clock.advance(ms: 501)
+        timer.fire()
+        let result = await boundedResult(of: lookup)
+        provider.release()
         #expect(result == [.email: "a@b.co"])
     }
 
@@ -87,11 +98,33 @@ struct LeadFormPrefillTests {
 
     // Scenario 5
     @Test func anAppThatNeverAnswersCannotHoldTheForm() async {
-        let provider = Provider([.email: "a@b.co", .phone: "+34123"], delaysMs: [.phone: 5000])
-        let start = Date()
-        let result = await LeadFormPrefill.lookup(keys: [.email, .phone], provider: provider, timeoutMs: 500)
+        let clock = FakeUptime()
+        let timer = ManualSleep()
+        let provider = GatedProvider()
+        let lookup = Task {
+            await LeadFormPrefill.lookup(
+                keys: [.email, .phone], provider: provider, timeoutMs: 500,
+                uptime: { clock.read() }, sleep: { await timer.sleep($0) }
+            )
+        }
+        await waitUntilEmailIsRecorded(clock: clock, timer: timer, provider: provider)
+        // The deadline passes and phone has still not answered: the form gets what arrived.
+        clock.advance(ms: 501)
+        timer.fire()
+        let result = await boundedResult(of: lookup)
         #expect(result == [.email: "a@b.co"])
-        #expect(Date().timeIntervalSince(start) < 2)
+        #expect(provider.isWaitingForPhone, "the lookup returned while phone was still unanswered")
+        provider.release()
+    }
+
+    // Scenario 5, on the real timer: nothing has to beat the deadline, so a slow host cannot fail it,
+    // and it fails if the default timer ever stops ending a lookup.
+    @Test func theRealDeadlineEndsALookupNoKeyAnswers() async {
+        let provider = Provider([.email: "a@b.co", .phone: "+34123"], delaysMs: [.email: 5000, .phone: 5000])
+        let start = Date()
+        let result = await LeadFormPrefill.lookup(keys: [.email, .phone], provider: provider, timeoutMs: 100)
+        #expect(result.isEmpty)
+        #expect(Date().timeIntervalSince(start) < 4)
     }
 
     // Scenario 6
@@ -105,17 +138,124 @@ struct LeadFormPrefillTests {
     private final class FakeUptime: @unchecked Sendable {
         private let lock = NSLock()
         private var value: UInt64 = 1_000_000_000
+        private var readCount = 0
 
         func read() -> UInt64 {
             lock.lock()
             defer { lock.unlock() }
+            readCount += 1
             return value
+        }
+
+        /// How many times the lookup read the clock.
+        var reads: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return readCount
         }
 
         func advance(ms: UInt64) {
             lock.lock()
             value += ms * 1_000_000
             lock.unlock()
+        }
+    }
+
+    /// The deadline's timer, ended by the test with `fire()` instead of by real time.
+    private final class ManualSleep: @unchecked Sendable {
+        private let lock = NSLock()
+        private var waiting: CheckedContinuation<Void, Never>?
+        private var fired = false
+
+        var isWaiting: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return waiting != nil
+        }
+
+        func sleep(_: UInt64) async {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+                lock.lock()
+                if fired {
+                    lock.unlock()
+                    continuation.resume()
+                } else {
+                    waiting = continuation
+                    lock.unlock()
+                }
+            }
+        }
+
+        func fire() {
+            lock.lock()
+            fired = true
+            let continuation = waiting
+            waiting = nil
+            lock.unlock()
+            continuation?.resume()
+        }
+    }
+
+    /// The clock reads `lookup` makes before phone answers: one when it fixes the deadline, one when
+    /// the timer computes how long to sleep, one when email's answer is recorded. No signal from
+    /// outside the lookup says that email's answer was recorded, so the test counts the reads.
+    private static let readsOnceEmailIsRecorded = 3
+
+    /// Returns once the lookup has recorded email and is waiting on its timer and on phone, however
+    /// slow the host. If `lookup` changes how often it reads the clock, the tests fail with a clear
+    /// message after a generous real bound and never hang: one read fewer and this wait gives up; one
+    /// read more and email is dropped, so the expected result does not match.
+    private func waitUntilEmailIsRecorded(clock: FakeUptime, timer: ManualSleep, provider: GatedProvider) async {
+        let start = Date()
+        while !(clock.reads >= Self.readsOnceEmailIsRecorded && timer.isWaiting && provider.isWaitingForPhone) {
+            if Date().timeIntervalSince(start) > 30 {
+                Issue.record("email was never recorded (clock reads: \(clock.reads)): did lookup's clock reads change?")
+                return
+            }
+            await Task.yield()
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+    }
+
+    /// The lookup's result, or a recorded failure after a generous real bound instead of a hung suite
+    /// (when the wait never ends: the timer never ended it, or the late answer did not).
+    private func boundedResult(
+        of lookup: Task<[StandardAttributeKey: String], Never>
+    ) async -> [StandardAttributeKey: String]? {
+        let once = ResumeOnce()
+        let result = await withCheckedContinuation { (continuation: CheckedContinuation<
+            [StandardAttributeKey: String]?,
+            Never
+        >) in
+            once.set(continuation)
+            Task { await once.resume(with: lookup.value) }
+            Task {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                once.resume(with: nil)
+            }
+        }
+        if result == nil {
+            Issue.record("the lookup never returned")
+        }
+        return result
+    }
+
+    private final class ResumeOnce: @unchecked Sendable {
+        private let lock = NSLock()
+        private var continuation: CheckedContinuation<[StandardAttributeKey: String]?, Never>?
+
+        func set(_ continuation: CheckedContinuation<[StandardAttributeKey: String]?, Never>) {
+            lock.lock()
+            self.continuation = continuation
+            lock.unlock()
+        }
+
+        func resume(with value: [StandardAttributeKey: String]?) {
+            lock.lock()
+            let continuation = self.continuation
+            self.continuation = nil
+            lock.unlock()
+            continuation?.resume(returning: value)
         }
     }
 
@@ -166,25 +306,21 @@ struct LeadFormPrefillTests {
     // Scenario 7
     @Test func aValueAfterTheDeadlineIsDroppedEvenBeforeTheWaitEnded() async {
         let clock = FakeUptime()
+        let timer = ManualSleep()
         let provider = GatedProvider()
-        let start = Date()
         let lookup = Task {
             await LeadFormPrefill.lookup(
-                keys: [.email, .phone],
-                provider: provider,
-                timeoutMs: 5000,
-                uptime: { clock.read() }
+                keys: [.email, .phone], provider: provider, timeoutMs: 5000,
+                uptime: { clock.read() }, sleep: { await timer.sleep($0) }
             )
         }
-        while !provider.isWaitingForPhone {
-            try? await Task.sleep(nanoseconds: 5_000_000)
-        }
-        try? await Task.sleep(nanoseconds: 50_000_000)
-        // The deadline passes; the task that would end the wait has not run (it sleeps for real).
+        await waitUntilEmailIsRecorded(clock: clock, timer: timer, provider: provider)
+        // The deadline passes but its timer never fires: only the late answer itself can end the wait.
         clock.advance(ms: 6000)
         provider.release()
-        let result = await lookup.value
+        let result = await boundedResult(of: lookup)
         #expect(result == [.email: "a@b.co"])
-        #expect(Date().timeIntervalSince(start) < 3)
+        #expect(timer.isWaiting, "the wait ended by the late answer, not by the timer")
+        timer.fire()
     }
 }
