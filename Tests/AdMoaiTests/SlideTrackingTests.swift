@@ -223,6 +223,26 @@ extension MockNetworkTests {
             ])
         }
 
+        /// A slide may carry more than one `default` click beacon: each is sent, but the tap is one
+        /// click, so the creative's third-party click trackers fan out once.
+        @Test func aSlideWithTwoDefaultClicksFansOutOncePerTap() async throws {
+            let slide = """
+            {"slideId": "slide_1", "position": 1, "contents": [],
+             "tracking": {"views": [{"key": "slide_view", "url": "https://t/slide1/view"}],
+                          "clicks": [{"key": "default", "url": "https://t/slide1/click-a"},
+                                     {"key": "default", "url": "https://t/slide1/click-b"}]}}
+            """
+            let creative = try creative(slides: [slide])
+            let sdk = sdk()
+            MockURLProtocol.reset()
+            sdk.trackSlideClick(creative.slides[0], in: creative)
+            await expectRequests(5)
+            #expect(Set(sent().filter { $0.hasPrefix("https://t/") })
+                == ["https://t/slide1/view", "https://t/slide1/click-a", "https://t/slide1/click-b"])
+            let thirdParty = sent().filter { $0.hasPrefix("https://agency.example/") }
+            #expect(thirdParty.sorted() == ["https://agency.example/any", "https://agency.example/default"])
+        }
+
         @Test func aSlideViewNeverFansOutThirdPartyTrackers() async throws {
             let creative = try creative(slides: [slideJSON(1), slideJSON(2)])
             let sdk = sdk()
