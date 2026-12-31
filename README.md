@@ -1383,7 +1383,7 @@ struct NativeDisplayView: View {
                 }
             }
             .onAppear(perform: reportImpression)                 // your visibility callback
-            .onChange(of: creative.responseID) { _ in reportImpression() }   // a new ad in the same view
+            .id(creative.responseID)                             // a new ad in the same view appears anew
         }
     }
 
@@ -2026,16 +2026,14 @@ struct TapToExpandView<Extra: View>: View {
                 }
             }
             .onAppear(perform: reportImpression)                             // your visibility callback
-            .onChange(of: creative.responseID) { _ in                        // a new ad in the same view
-                expanded = false                                             // never inherit the last ad's state
-                reportImpression()
-            }
+            .id(creative.responseID)                                         // a new ad in the same view appears anew
         }
     }
 
     private func reportImpression() {
         guard impressionSentFor != creative.responseID else { return }
         impressionSentFor = creative.responseID
+        expanded = false                                                     // never inherit the last ad's state
         sdk.fireImpression(tracking: creative.tracking)
     }
 }
@@ -2194,13 +2192,14 @@ struct StandardVideoView: View {
                     if accepted { sdk.fireClick(tracking: creative.tracking) }
                 }
             }
-            .onAppear(perform: start)                            // your visibility callback
-            .onDisappear(perform: stop)                          // off screen: stop playing and counting
-            .onChange(of: creative.responseID) { _ in            // a new ad in the same view
-                stop()
-                fired = []
+            .task(id: creative.responseID) {                     // on screen, or a new ad in the same view
+                if impressionSentFor != creative.responseID {    // never inherit the last ad's state
+                    stop()
+                    fired = []
+                }
                 start()
             }
+            .onDisappear(perform: stop)                          // off screen: stop playing and counting
         }
     }
 
