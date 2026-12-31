@@ -173,27 +173,62 @@ func trackingGroup() async {
 // not know is never counted, so a capped Journey is not started for them, as for capped
 // classic Ads (adhub#9927).
 
+/// A probe the cap rules cannot refuse: a fresh session and a fresh user id with GDPR consent.
+/// When even it gets no Journey, the fixture is not seeded on this stack or Journeys are off, and
+/// the scenario is skipped. When it serves, a later no-Journey answer is the engine refusing the
+/// scenario's own request, and the scenario fails with what was sent and what came back.
+private func requireFrequencyCapFixture(_ driver: Driver, placement: String) async throws {
+    let probe = try await decide(
+        driver, placements: [placement], sessionId: freshSession("cap_probe"), opt: .optIn
+    ) { builder in
+        _ = builder.setUserId(freshUser("cap_probe")).setUserConsent(User.Consent(gdpr: true))
+    }
+    guard probe.creative(for: placement)?.isJourneyAd == true else {
+        throw SkipScenario(
+            "the frequency-cap fixture is not seeded on \"\(placement)\", or Journeys are off: "
+                + "a fresh user with GDPR consent got no Journey "
+                + "(is `e2e_frequency_cap_journey` present?)"
+        )
+    }
+}
+
+/// What a refused request sent and what came back, warnings included (10019: no user id;
+/// 10021: location unknown, the no-consent case), for a FAIL message.
+private func refusal(_ served: Served, placement: String, userId: String, sessionId: String) -> String {
+    var warnings = "none"
+    if let raw = served.rawBody, let data = raw.data(using: .utf8),
+       let body = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+       let list = body["warnings"] as? [[String: Any]], !list.isEmpty
+    {
+        warnings = list.map { "\($0["code"] ?? "?") \($0["message"] ?? "")" }.joined(separator: "; ")
+    }
+    return "sent user.id \(userId), consent.gdpr true, session \(sessionId) on \"\(placement)\"; "
+        + "got no Journey (HTTP \(served.statusCode)); warnings: \(warnings)"
+}
+
 func frequencyCapGroup() async {
     await scenario("E1", "new-entry capping gates deterministically at the configured amount") {
         notes in
         let driver = newDriver()
+        try await requireFrequencyCapFixture(driver, placement: freqCapPlacement)
         let userId = freshUser("e1")
         var admitted: [String] = []
 
         // Each attempt is a brand-new session, so each is a new-instance admission — the only
         // thing the cap counts. Deterministic: it depends on the count, not on wall-clock.
         for attempt in 1 ... (freqCapAmount + 1) {
+            let sessionId = freshSession("e1_\(attempt)")
             let served = try await decide(
                 driver, placements: [freqCapPlacement],
-                sessionId: freshSession("e1_\(attempt)"), opt: .optIn
+                sessionId: sessionId, opt: .optIn
             ) { builder in
                 _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
             }
             let creative = served.creative(for: freqCapPlacement)
             if attempt == 1, creative?.isJourneyAd != true {
-                throw SkipScenario(
-                    "the seeded frequency-cap fixture did not serve on \"\(freqCapPlacement)\" "
-                        + "— is `e2e_frequency_cap_journey` present?"
+                throw ClaimFailed(
+                    claim: "entry 1 within the cap starts a Journey: "
+                        + refusal(served, placement: freqCapPlacement, userId: userId, sessionId: sessionId)
                 )
             }
             if let creative, creative.isJourneyAd {
@@ -214,6 +249,7 @@ func frequencyCapGroup() async {
 
     await scenario("E2", "the cap never blocks continuation of an active instance") { notes in
         let driver = newDriver()
+        try await requireFrequencyCapFixture(driver, placement: freqCapPlacement)
         let userId = freshUser("e2")
         let liveSession = freshSession("e2_live")
 
@@ -224,9 +260,9 @@ func frequencyCapGroup() async {
             _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
         }
         guard let started = first.creative(for: freqCapPlacement), started.isJourneyAd else {
-            throw SkipScenario(
-                "the seeded frequency-cap fixture did not serve on \"\(freqCapPlacement)\" — "
-                    + "is `e2e_frequency_cap_journey` present?"
+            throw ClaimFailed(
+                claim: "instance 1 starts: "
+                    + refusal(first, placement: freqCapPlacement, userId: userId, sessionId: liveSession)
             )
         }
         let liveInstance = started.journeyInstanceId
