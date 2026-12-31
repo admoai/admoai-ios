@@ -434,6 +434,46 @@ extension MockNetworkTests {
             #expect(urls.sorted() == ["https://agency.example/same", "https://agency.example/same?x=1"])
         }
 
+        // D23 on the click path: an `any` and a `specific` tracker that share one URL are one GET
+        // per click, and each click is its own invocation, so a second click sends it again.
+        @Test
+        func testClickURLDedupeWithinOneClickAndOnceMorePerClick() async throws {
+            MockURLProtocol.reset()
+            let sdk = makeSDK()
+            let tracking = try trackingJSON(
+                trackers: """
+                [{"trackerId": "tpt_any", "eventType": "click", "matchType": "any", "url": "https://agency.example/same"},
+                 {"trackerId": "tpt_spec", "eventType": "click", "matchType": "specific", "eventKey": "cta_tap", "url": "https://agency.example/same"}]
+                """
+            )
+            sdk.fireClick(tracking: tracking, key: "cta_tap")
+            #expect(await MockURLProtocol.waitForRequests(2))
+            #expect(await !(MockURLProtocol.waitForRequests(3, timeout: 0.5)))
+            #expect(requests(to: "agency.example").count == 1)
+
+            sdk.fireClick(tracking: tracking, key: "cta_tap")
+            #expect(await MockURLProtocol.waitForRequests(4))
+            #expect(await !(MockURLProtocol.waitForRequests(5, timeout: 0.5)))
+            #expect(requests(to: "agency.example").count == 2)
+        }
+
+        // B16 for a specific tracker: a key the creative has no click URL for sends nothing, even
+        // when a tracker names that key. Third-party counts never exceed ours.
+        @Test
+        func testSpecificTrackerOnAKeyWithoutACanonicalClickFiresNothing() async throws {
+            MockURLProtocol.reset()
+            let sdk = makeSDK()
+            let tracking = try trackingJSON(
+                trackers: """
+                [{"trackerId": "tpt_any", "eventType": "click", "matchType": "any", "url": "https://agency.example/any"},
+                 {"trackerId": "tpt_spec", "eventType": "click", "matchType": "specific", "eventKey": "save_offer", "url": "https://agency.example/spec"}]
+                """
+            )
+            sdk.fireClick(tracking: tracking, key: "save_offer")
+            #expect(await !(MockURLProtocol.waitForRequests(1, timeout: 0.5)))
+            #expect(MockURLProtocol.capturedRequests.isEmpty)
+        }
+
         // D24: the same URL on an impression and a click tracker fires on each event
         @Test
         func testSameURLAcrossEventTypesFiresPerEvent() async throws {
