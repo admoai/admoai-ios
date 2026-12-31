@@ -173,6 +173,9 @@ func trackingGroup() async {
 // not know is never counted, so a capped Journey is not started for them, as for capped
 // classic Ads (adhub#9927).
 
+/// The GDPR consent E1 and E2 send with their own requests, and that a refusal message reports.
+private let scenarioConsent = User.Consent(gdpr: true)
+
 /// A probe the cap rules cannot refuse: a fresh session and a fresh user id with GDPR consent.
 /// When even it gets no Journey, the fixture is not seeded on this stack or Journeys are off, and
 /// the scenario is skipped. When it serves, a later no-Journey answer is the engine refusing the
@@ -202,7 +205,7 @@ private func refusal(_ served: Served, placement: String, userId: String, sessio
     {
         warnings = list.map { "\($0["code"] ?? "?") \($0["message"] ?? "")" }.joined(separator: "; ")
     }
-    return "sent user.id \(userId), consent.gdpr true, session \(sessionId) on \"\(placement)\"; "
+    return "sent user.id \(userId), consent.gdpr \(scenarioConsent.gdpr), session \(sessionId) on \"\(placement)\"; "
         + "got no Journey (HTTP \(served.statusCode)); warnings: \(warnings)"
 }
 
@@ -222,7 +225,7 @@ func frequencyCapGroup() async {
                 driver, placements: [freqCapPlacement],
                 sessionId: sessionId, opt: .optIn
             ) { builder in
-                _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
+                _ = builder.setUserId(userId).setUserConsent(scenarioConsent)
             }
             let creative = served.creative(for: freqCapPlacement)
             if attempt == 1, creative?.isJourneyAd != true {
@@ -257,7 +260,7 @@ func frequencyCapGroup() async {
         let first = try await decide(
             driver, placements: [freqCapPlacement], sessionId: liveSession, opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
+            _ = builder.setUserId(userId).setUserConsent(scenarioConsent)
         }
         guard let started = first.creative(for: freqCapPlacement), started.isJourneyAd else {
             throw ClaimFailed(
@@ -273,7 +276,7 @@ func frequencyCapGroup() async {
                 driver, placements: [freqCapPlacement],
                 sessionId: freshSession("e2_fill_\(index)"), opt: .optIn
             ) { builder in
-                _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
+                _ = builder.setUserId(userId).setUserConsent(scenarioConsent)
             }
         }
 
@@ -282,7 +285,7 @@ func frequencyCapGroup() async {
             driver, placements: [freqCapPlacement], sessionId: freshSession("e2_refused"),
             opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
+            _ = builder.setUserId(userId).setUserConsent(scenarioConsent)
         }
         let refusedCreative = refused.creative(for: freqCapPlacement)
         try check(
@@ -294,7 +297,7 @@ func frequencyCapGroup() async {
         let continued = try await decide(
             driver, placements: [freqCapLaterPlacement], sessionId: liveSession, opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
+            _ = builder.setUserId(userId).setUserConsent(scenarioConsent)
         }
         guard let continuation = continued.creative(for: freqCapLaterPlacement),
               continuation.isJourneyAd
