@@ -169,6 +169,9 @@ func trackingGroup() async {
 // continuation of an active instance, and it is skipped entirely when `user.id` is absent — so
 // every scenario here must set a user id, and it must be unique per run or the cap keys
 // collide across runs and the suite becomes a one-shot.
+// Every call also sends GDPR consent: a user with no consent whose location the engine does
+// not know is never counted, so a capped Journey is not started for them, as for capped
+// classic Ads (adhub#9927).
 
 func frequencyCapGroup() async {
     await scenario("E1", "new-entry capping gates deterministically at the configured amount") {
@@ -184,7 +187,7 @@ func frequencyCapGroup() async {
                 driver, placements: [freqCapPlacement],
                 sessionId: freshSession("e1_\(attempt)"), opt: .optIn
             ) { builder in
-                _ = builder.setUserId(userId)
+                _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
             }
             let creative = served.creative(for: freqCapPlacement)
             if attempt == 1, creative?.isJourneyAd != true {
@@ -218,7 +221,7 @@ func frequencyCapGroup() async {
         let first = try await decide(
             driver, placements: [freqCapPlacement], sessionId: liveSession, opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId)
+            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
         }
         guard let started = first.creative(for: freqCapPlacement), started.isJourneyAd else {
             throw SkipScenario(
@@ -234,7 +237,7 @@ func frequencyCapGroup() async {
                 driver, placements: [freqCapPlacement],
                 sessionId: freshSession("e2_fill_\(index)"), opt: .optIn
             ) { builder in
-                _ = builder.setUserId(userId)
+                _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
             }
         }
 
@@ -243,7 +246,7 @@ func frequencyCapGroup() async {
             driver, placements: [freqCapPlacement], sessionId: freshSession("e2_refused"),
             opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId)
+            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
         }
         let refusedCreative = refused.creative(for: freqCapPlacement)
         try check(
@@ -255,7 +258,7 @@ func frequencyCapGroup() async {
         let continued = try await decide(
             driver, placements: [freqCapLaterPlacement], sessionId: liveSession, opt: .optIn
         ) { builder in
-            _ = builder.setUserId(userId)
+            _ = builder.setUserId(userId).setUserConsent(User.Consent(gdpr: true))
         }
         guard let continuation = continued.creative(for: freqCapLaterPlacement),
               continuation.isJourneyAd
