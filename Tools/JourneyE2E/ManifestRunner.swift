@@ -50,8 +50,9 @@ struct ManifestRequest: Decodable {
     /// The app's Lead Generation opt-in: key names only, sent through the SDK's own opt-in API.
     var interactiveExperience: ManifestInteractiveExperience?
     /// schemaVersion 14: the language the app sets as the SDK's `defaultLanguage` for this request.
-    /// Absent = the suite's shared language.
-    var acceptLanguage: String?
+    /// Absent = the suite's shared language. Any value that is not a string decodes as nil and is
+    /// refused within its scenario by `assertRequestKeysAreExecuted`.
+    var acceptLanguage: ManifestLanguage?
 }
 
 struct ManifestInteractiveExperience: Decodable {
@@ -289,7 +290,7 @@ private func runManifestScenario(
     }
     // The language is the SDK's own `defaultLanguage`, so it goes out as `Accept-Language`
     // through the SDK, never as a header the runner adds.
-    let language = entry.request.acceptLanguage ?? e2eLanguage
+    let language = entry.request.acceptLanguage?.code ?? e2eLanguage
     var driver: Driver = switch entry.request.apiVersion {
     case .some("none"): newDriver(apiVersion: nil, baseUrl: baseUrl, language: language)
     case let .some(version): newDriver(apiVersion: version, baseUrl: baseUrl, language: language)

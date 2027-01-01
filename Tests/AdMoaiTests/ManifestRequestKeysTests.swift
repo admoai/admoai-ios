@@ -111,4 +111,29 @@ struct ManifestRequestKeysTests {
         #expect(throws: DecodingError.self) { try decode("1") }
         #expect(throws: DecodingError.self) { try decode("{\"a\":1}") }
     }
+
+    /// A request whose `acceptLanguage` is not a string still decodes, so the manifest loads and
+    /// the other scenarios run; the raw check then refuses that one scenario by its id.
+    @Test
+    func testAcceptLanguageOfTheWrongTypeIsRefusedInItsScenarioNotAtLoad() throws {
+        struct Request: Decodable { var acceptLanguage: ManifestLanguage? }
+        struct Scenario: Decodable { let id: String; let request: Request }
+        let json = Data(#"""
+        [{"id": "LARR", "request": {"acceptLanguage": ["fr"]}},
+         {"id": "LNUM", "request": {"acceptLanguage": 3}},
+         {"id": "LFR", "request": {"acceptLanguage": "fr"}},
+         {"id": "LABS", "request": {}}]
+        """#.utf8)
+        let scenarios = try JSONDecoder().decode([Scenario].self, from: json)
+        #expect(scenarios.map(\.id) == ["LARR", "LNUM", "LFR", "LABS"])
+        #expect(scenarios[0].request.acceptLanguage?.code == nil)
+        #expect(scenarios[2].request.acceptLanguage?.code == "fr")
+        #expect(scenarios[3].request.acceptLanguage == nil)
+
+        let raw = try #require(try JSONSerialization.jsonObject(with: json) as? [[String: Any]])
+        let refused = raw.filter { entry in
+            ManifestRequestKeys.acceptLanguageRefusal(in: entry["request"] as? [String: Any] ?? [:]) != nil
+        }.compactMap { $0["id"] as? String }
+        #expect(refused == ["LARR", "LNUM"])
+    }
 }

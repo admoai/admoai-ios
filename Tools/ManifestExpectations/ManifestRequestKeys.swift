@@ -112,3 +112,15 @@ public enum ManifestCustomValue: Decodable, Equatable {
         }
     }
 }
+
+/// `request.acceptLanguage` as the typed manifest model reads it: the string, or nil for any other
+/// JSON value. A value of the wrong type (`["fr"]`, `3`) must not fail the decoding of the whole
+/// manifest, which would report one MANIFEST failure and run no scenario at all: the raw check,
+/// `ManifestRequestKeys.acceptLanguageRefusal`, refuses it inside the scenario that names it.
+public struct ManifestLanguage: Decodable, Equatable {
+    public let code: String?
+
+    public init(from decoder: Decoder) throws {
+        code = try? decoder.singleValueContainer().decode(String.self)
+    }
+}
