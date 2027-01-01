@@ -444,9 +444,11 @@ struct Driver {
 
 /// Builds a driver over the real public entry point.
 ///
-/// `apiVersion` is passed through so a scenario can prove the version gate by omitting it.
+/// `apiVersion` is passed through so a scenario can prove the version gate by omitting it, and
+/// `language` so a manifest scenario can set the SDK's `defaultLanguage` (schemaVersion 14).
 func newDriver(
-    apiVersion: String? = e2eAPIVersion, sessionId: String? = nil, baseUrl: String = e2eBaseURL
+    apiVersion: String? = e2eAPIVersion, sessionId: String? = nil, baseUrl: String = e2eBaseURL,
+    language: String = e2eLanguage
 ) -> Driver {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.timeoutIntervalForRequest = 20
@@ -456,7 +458,7 @@ func newDriver(
         config: SDKConfig(
             baseUrl: baseUrl,
             apiVersion: apiVersion,
-            defaultLanguage: e2eLanguage,
+            defaultLanguage: language,
             sessionConfiguration: configuration
         ),
         sessionId: sessionId

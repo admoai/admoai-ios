@@ -48,6 +48,16 @@ struct LiveCreativeExpectationsTests {
         #expect(failures(expect, c).isEmpty)
     }
 
+    // MARK: schemaVersion 14: metadata.language
+
+    @Test func metadataLanguageIsReadFromTheServedMetadata() throws {
+        let es = try creative(metadata: meta.merging(["language": "es"]) { $1 })
+        #expect(failures(["metadata": ["language": "es"]], es).isEmpty)
+        #expect(failures(["metadata": ["language": "es", "effectiveStandardFormatKey": "card"]], es).isEmpty)
+        #expect(failures(["metadata": ["language": "en"]], es) == ["metadata.language is en (got es)"])
+        #expect(try failures(["metadata": ["language": "es"]], creative(metadata: meta)).count == 1)
+    }
+
     @Test func metadataFailsOnAMismatchingValue() throws {
         let c = try creative(metadata: meta)
         #expect(failures(["metadata": ["effectiveStandardFormatKey": "carousel"]], c).count == 1)

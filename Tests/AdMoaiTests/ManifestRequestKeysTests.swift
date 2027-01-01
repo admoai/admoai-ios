@@ -15,6 +15,24 @@ struct ManifestRequestKeysTests {
     }
 
     @Test
+    func testAcceptLanguageIsExecutedForALanguageCode() {
+        #expect(ManifestRequestKeys.unknownRequestKeys(in: ["placements": [], "acceptLanguage": "fr"]).isEmpty)
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": "fr"]) == nil)
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": "pt-BR"]) == nil)
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["placements": []]) == nil)
+    }
+
+    @Test
+    func testAcceptLanguageWithNoLanguageOrNotACodeIsRefused() throws {
+        // "omit" (send no language) has no single outcome across the SDKs: iOS sends the system's.
+        let omit = try #require(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": "omit"]))
+        #expect(omit.contains("cannot send a request with no language"))
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": ""]) != nil)
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": NSNull()]) != nil)
+        #expect(ManifestRequestKeys.acceptLanguageRefusal(in: ["acceptLanguage": "fr, en;q=0.5"]) != nil)
+    }
+
+    @Test
     func testUnknownRequestKeyIsReported() {
         let request: [String: Any] = ["placements": [], "zeta": 1, "alpha": 2]
         #expect(ManifestRequestKeys.unknownRequestKeys(in: request) == ["alpha", "zeta"])

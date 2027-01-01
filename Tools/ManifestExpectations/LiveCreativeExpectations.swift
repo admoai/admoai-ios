@@ -52,6 +52,7 @@ public enum LiveCreativeExpectations {
     /// The keys a `metadata` expectation may name.
     public static let metadataKeys = [
         "effectiveStandardFormatKey", "effectiveStandardFormatVersion", "templateSource", "assetContext",
+        "language",
     ]
 
     /// Keys of `expect` this runner does not know. Non-empty means the scenario cannot be judged.
@@ -462,6 +463,7 @@ public enum LiveCreativeExpectations {
             case "effectiveStandardFormatVersion": actual = metadata?.effectiveStandardFormatVersion
             case "templateSource": actual = metadata?.templateSource
             case "assetContext": actual = metadata?.assetContext
+            case "language": actual = metadata?.language
             default:
                 out.append("metadata expectation names unknown key \(key) (known: \(metadataKeys))")
                 continue

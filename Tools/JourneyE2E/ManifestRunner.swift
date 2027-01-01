@@ -49,6 +49,9 @@ struct ManifestRequest: Decodable {
     var device: ManifestDevice?
     /// The app's Lead Generation opt-in: key names only, sent through the SDK's own opt-in API.
     var interactiveExperience: ManifestInteractiveExperience?
+    /// schemaVersion 14: the language the app sets as the SDK's `defaultLanguage` for this request.
+    /// Absent = the suite's shared language.
+    var acceptLanguage: String?
 }
 
 struct ManifestInteractiveExperience: Decodable {
@@ -259,6 +262,9 @@ private func assertRequestKeysAreExecuted(_ request: [String: Any]) throws {
     {
         throw ClaimFailed(claim: reason)
     }
+    if let reason = ManifestRequestKeys.acceptLanguageRefusal(in: request) {
+        throw ClaimFailed(claim: reason)
+    }
 }
 
 private func runManifestScenario(
@@ -281,10 +287,13 @@ private func runManifestScenario(
         baseUrl = lgBase
         notes.append("Lead Generation base URL: \(lgBase)")
     }
+    // The language is the SDK's own `defaultLanguage`, so it goes out as `Accept-Language`
+    // through the SDK, never as a header the runner adds.
+    let language = entry.request.acceptLanguage ?? e2eLanguage
     var driver: Driver = switch entry.request.apiVersion {
-    case .some("none"): newDriver(apiVersion: nil, baseUrl: baseUrl)
-    case let .some(version): newDriver(apiVersion: version, baseUrl: baseUrl)
-    case nil: newDriver(baseUrl: baseUrl)
+    case .some("none"): newDriver(apiVersion: nil, baseUrl: baseUrl, language: language)
+    case let .some(version): newDriver(apiVersion: version, baseUrl: baseUrl, language: language)
+    case nil: newDriver(baseUrl: baseUrl, language: language)
     }
 
     // The app's manual device configuration, stated before the builder reads it.
