@@ -82,6 +82,7 @@ struct ManifestIntegrityTests {
             let id = (entry["id"] as? String) ?? "?"
             let request = try #require(entry["request"] as? [String: Any])
             #expect(ManifestRequestKeys.unknownRequestKeys(in: request).isEmpty, "\(id) request keys")
+            #expect(ManifestRequestKeys.acceptLanguageRefusal(in: request) == nil, "\(id) acceptLanguage")
             if let device = request["device"] as? [String: Any] {
                 #expect(ManifestRequestKeys.unknownDeviceKeys(in: device).isEmpty, "\(id) device keys")
                 if let category = device["category"] as? String {

@@ -11,15 +11,16 @@ import Foundation
 public enum ManifestSchemaVersions {
     /// The manifest `schemaVersion`s this runner executes. 11 only lets `interactiveExperience` omit
     /// `prefillAttributeKeys`; 12 adds the `slideChange` step of `slideTracking`; 13 adds
-    /// the declared type `save_to_wallet`.
-    public static let supported: Set<Int> = [10, 11, 12, 13]
+    /// the declared type `save_to_wallet`; 14 adds `request.acceptLanguage` and
+    /// `expect.creative.metadata.language`.
+    public static let supported: Set<Int> = [10, 11, 12, 13, 14]
 }
 
 public enum ManifestRequestKeys {
     /// Every top-level key of `request` this runner executes.
     public static let request: Set<String> = [
         "placements", "custom", "session", "journeyOpt", "apiVersion", "distance", "device",
-        "interactiveExperience",
+        "interactiveExperience", "acceptLanguage",
     ]
 
     /// Every key of `request.device`: the app's manual device configuration.
@@ -34,6 +35,22 @@ public enum ManifestRequestKeys {
 
     /// Every value `request.device.category` may take (`DeviceCategory`'s raw values).
     public static let deviceCategories: Set<String> = ["phone", "tablet", "other"]
+
+    /// Why this runner cannot send `request.acceptLanguage`, or nil when it can. The value is a
+    /// language code ("fr", "pt-BR"), set as the SDK's own `defaultLanguage` for the request so it
+    /// goes out as `Accept-Language` through the SDK. There is no "send none" value: an iOS app that
+    /// sets no language sends the system's languages, not none, so that case has no single outcome
+    /// across the SDKs and lives in the hand-written suites (adhub#10042).
+    public static func acceptLanguageRefusal(in request: [String: Any]) -> String? {
+        guard let value = request["acceptLanguage"] else { return nil }
+        guard let code = value as? String,
+              code.range(of: "^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$", options: .regularExpression) != nil
+        else {
+            return "acceptLanguage must be a language code such as \"fr\" or \"pt-BR\" (got \(value)); "
+                + "this runner cannot send a request with no language (adhub#10042)"
+        }
+        return nil
+    }
 
     /// Keys of `request` this runner does not execute. Non-empty means the scenario is refused.
     public static func unknownRequestKeys(in request: [String: Any]) -> [String] {
@@ -93,5 +110,17 @@ public enum ManifestCustomValue: Decodable, Equatable {
                 debugDescription: "request.custom[].value must be a string or a list of strings"
             )
         }
+    }
+}
+
+/// `request.acceptLanguage` as the typed manifest model reads it: the string, or nil for any other
+/// JSON value. A value of the wrong type (`["fr"]`, `3`) must not fail the decoding of the whole
+/// manifest, which would report one MANIFEST failure and run no scenario at all: the raw check,
+/// `ManifestRequestKeys.acceptLanguageRefusal`, refuses it inside the scenario that names it.
+public struct ManifestLanguage: Decodable, Equatable {
+    public let code: String?
+
+    public init(from decoder: Decoder) throws {
+        code = try? decoder.singleValueContainer().decode(String.self)
     }
 }
